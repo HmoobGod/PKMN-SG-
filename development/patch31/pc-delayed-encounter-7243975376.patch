@@ -1,0 +1,97 @@
+--- a/pc/pc_live31.h
++++ b/pc/pc_live31.h
+@@ -13,16 +13,57 @@
+ static bool pc_return_scope(const Sample*s){return pc_save_scope()&&!s->trainerflag&&!s->in&&!s->choice&&!s->starttask&&!s->savecb&&!s->menu&&!s->boxvisible&&!s->activeprinters;}
+ static unsigned pc_return_hold(PCReturn*r){r->hold=true;return PC_RETURN_HOLD;}
+ static unsigned pc_direction(int dx,int dy){return dx==1&&!dy?16:dx==-1&&!dy?32:dy==1&&!dx?128:dy==-1&&!dx?64:0;}
++/* Exact Route44 tall-grass cells along the pinned outbound path. Source
++ * map/tileset attributes and the earlier native wild trace corroborate this. */
++static bool pc_route_grass(int x,int y){return y==14&&x>=38&&x<=48;}
++/* Native transition callbacks directly witnessed in the successful wild run.
++ * Zero flags are legal only before initialization has assigned WILD. */
++static bool pc_wild_transition(const Sample*s){
++ if(!pc_save_scope()||!pc_neutral()||!s->valid||!settled(s)||s->counter!=103||s->party!=6||s->mapg||s->mapn!=26||s->trainerflag||s->trainer||s->choice||s->menu||s->savecb||s->starttask||s->boxvisible||s->activeprinters||s->saved!=WILD_END||!s->locked||s->scriptstatus!=2||s->outcome||(s->flags!=0&&s->flags!=WILD))return false;
++ if(!s->in&&s->transition)return (s->cb==FIELD||s->cb==0x081ccf49u)&&s->cb1==FIELD1;
++ if(!s->in&&!s->transition)return s->cb==INIT_BATTLE&&s->cb1==FIELD1;
++ if(s->in&&!s->transition)return (s->cb==0x0808db41u&&s->cb1==FIELD1)||(s->cb==BATTLE_MAIN&&s->cb1==0x0808d2d1u&&s->flags==WILD);
++ return false;
++}
++/* 1 = delayed encounter at committed origin; 2 = pending destination.
++ * The edge must be an actual adjacent edge of the pinned route. */
++static unsigned pc_outbound_anchor(const PCDispatch*d,const Sample*s){
++ const PCNav*n=&d->nav;unsigned count=sizeof pc_route0/sizeof *pc_route0;
++ if(d->hold||d->stage||n->hold||n->stage||!n->pending||d->edge.pending||n->index+1>=count||!n->pulses||!pc_wild_transition(s)||!pc_route_grass(s->x,s->y))return 0;
++ const int16_t*a=pc_route0[n->index],*b=pc_route0[n->index+1];
++ if(n->nx!=b[0]||n->ny!=b[1]||!pc_direction(b[0]-a[0],b[1]-a[1]))return 0;
++ if(n->index&&s->x==a[0]&&s->y==a[1])return 1;
++ if(s->x==b[0]&&s->y==b[1])return 2;
++ return 0;
++}
++static bool pc_outbound_resume(PCNav*n,unsigned anchor){
++ if(!n->pending||n->hold||(anchor!=1&&anchor!=2))return false;
++ /* A source encounter consumed no edge: re-admit the same edge from the
++  * stable restored field. Destination stays pending for normal receipt. */
++ if(anchor==1){n->pending=false;n->neutral_wait=0;}return true;
++}
++static bool pc_return_anchor(const PCReturn*r,const Sample*s){
++ unsigned count=sizeof pc_back_grass_path/sizeof *pc_back_grass_path;
++ if(r->hold||r->stage!=2||r->edge||r->index>=count||s->x!=48||s->y!=14||!pc_wild_transition(s))return false;
++ const int16_t*a=pc_back_grass_path[r->index];
++ if(!r->pending)return r->index==count-1&&a[0]==48&&a[1]==14;
++ if(r->index==count-1)return a[0]==48&&a[1]==14&&r->nx==48&&r->ny==13&&r->grass_steps>0;
++ return r->index==count-2&&a[0]==48&&a[1]==13&&r->nx==48&&r->ny==14;
++}
++static void pc_transition_log(const char*tag,const Sample*s,unsigned idx,bool pending,int nx,int ny){
++ printf("PC_TRANSITION %lu %s idx%u pending%u next%d,%d xy%d,%d obj%d,%d cb%08x/%08x saved%08x flags%08x in%u trans%u lock%u neutral%u scope%u\n",frame,tag,idx,pending,nx,ny,s->x,s->y,s->ox,s->oy,s->cb,s->cb1,s->saved,s->flags,s->in,s->transition,s->locked,pc_neutral(),pc_save_scope());
++}
+ static unsigned pc_return_next(PCReturn*r,const Sample*s){
+  if(r->hold||r->stage>2)return pc_return_hold(r);
+  const int16_t (*path)[2]=r->stage==0?pc_back_center:r->stage==1?pc_back_town:pc_back_grass_path;
+  unsigned n=r->stage==0?sizeof pc_back_center/sizeof *pc_back_center:r->stage==1?sizeof pc_back_town/sizeof *pc_back_town:sizeof pc_back_grass_path/sizeof *pc_back_grass_path;
+  if(r->index>=n)return pc_return_hold(r);
+  unsigned mg=r->stage==0?9:0,mn=r->stage==0?0:r->stage==1?9:26;
+- /* Only an encounter following the final planned grass movement is admitted. */
+- if(r->stage==2&&r->pending&&!r->edge&&r->nx==48&&r->ny==14&&(s->in||s->transition||s->cb==INIT_BATTLE)){
+-  if(!pc_save_scope()||s->trainerflag||s->mapg!=0||s->mapn!=26||s->choice||s->menu||s->savecb||s->starttask)return pc_return_hold(r);
+-  return PC_RETURN_WILD;
++ /* Only the source-proven final grass tile, including a delayed encounter
++  * after its receipt or while the next (non-grass) edge is pending. */
++ if(s->in||s->transition||s->cb==INIT_BATTLE){
++  bool ok=pc_return_anchor(r,s);pc_transition_log(ok?"return-admit":"return-reject",s,r->index,r->pending,r->nx,r->ny);
++  return ok?PC_RETURN_WILD:pc_return_hold(r);
+  }
+  if(!pc_return_scope(s))return pc_return_hold(r);
+  if(r->pending){
+@@ -93,11 +134,17 @@
+  * Reuse the verified neutral native trainer-host wild admission; no additional
+  * navigation until stable field and byte-identical original snapshot. */
+ static bool pc_outbound_wild(PCSession*p,const PCSnapshot*initial){
+- PCNav*n=&p->dispatch.nav;Sample s=sample();if(p->dispatch.stage||n->stage||!n->pending||p->dispatch.edge.pending||p->lease.owner||p->lease.hold||s.mapg||s.mapn!=26||s.x!=n->nx||s.y!=n->ny||s.trainerflag||!pc_save_scope())return false;
+- gate=(Gate){.phase=ENCOUNTER,.ex=n->nx,.ey=n->ny};printf("PC_OUTBOUND_WILD %lu %d %d\n",frame,n->nx,n->ny);
++ PCNav*n=&p->dispatch.nav;Sample s=sample();unsigned anchor=pc_outbound_anchor(&p->dispatch,&s);
++ pc_transition_log(anchor==1?"outbound-source":anchor==2?"outbound-destination":"outbound-reject",&s,n->index,n->pending,n->nx,n->ny);
++ PCSnapshot entry;if(!anchor||p->lease.owner||p->lease.hold||!pc_live_snapshot(&entry)||memcmp(initial,&entry,sizeof entry))return false;
++ int ex=s.x,ey=s.y;gate=(Gate){.phase=ENCOUNTER,.ex=ex,.ey=ey};printf("PC_OUTBOUND_WILD %lu %d %d\n",frame,ex,ey);
+  for(unsigned i=0;i<6000;i++){
+-  s=sample();if(gate.phase==WILD_RETURN&&gate.stable>=30){PCSnapshot now;if(!pc_live_snapshot(&now)||memcmp(initial,&now,sizeof now)||!resume_wild(&gate,&s))return false;printf("PC_OUTBOUND_RETURN %lu\n",frame);return true;}
+-  if(gate.phase==HOLD||gate.phase==DONE||gate.phase==SAVE_READY||gate.phase==TRAINER_RETURN||(s.in&&s.flags!=WILD)||s.trainerflag||s.choice||s.menu||s.savecb||s.starttask||s.counter!=103)return false;
++  s=sample();if(gate.phase==WILD_RETURN&&gate.stable>=30){PCSnapshot now;if(!pc_live_snapshot(&now)||memcmp(initial,&now,sizeof now)||!resume_wild(&gate,&s)||!pc_outbound_resume(n,anchor))return false;printf("PC_OUTBOUND_RETURN %lu anchor%u index%u pending%u\n",frame,anchor,n->index,n->pending);return true;}
++  if(gate.phase==HOLD||gate.phase==DONE||gate.phase==SAVE_READY||gate.phase==TRAINER_RETURN||!pc_save_scope()||!pc_neutral()||s.trainerflag||s.choice||s.menu||s.savecb||s.starttask||s.counter!=103)return false;
++  if(gate.phase==ENCOUNTER){
++   if(!gate.kind){if(!pc_wild_transition(&s)||s.x!=ex||s.y!=ey){pc_transition_log("outbound-init-reject",&s,n->index,n->pending,n->nx,n->ny);return false;}}
++   else if(gate.kind!=WILD||(s.in&&(s.flags!=WILD||s.saved!=WILD_END)))return false;
++  }
+   /* Same frame-level gate used by the original native wild tests. */
+   if(!pc_step_acquire(&p->lease,1))return false;unsigned long old=frame;step(1,0,WAIT);if(!pc_step_release(&p->lease,1)||frame!=old+1)return false;
+  }
+@@ -136,8 +183,8 @@
+  /* Observe only native wild transition frames, before BATTLE_MAIN. No
+   * automatic movement or input after the final grass pulse. */
+  for(unsigned i=0;i<180;i++){s=sample();if(s.cb==BATTLE_MAIN)break;
+-  if(!pc_save_scope()||s.trainerflag||s.mapg||s.mapn!=26||s.choice||s.menu||s.savecb||s.starttask||(s.in&&s.flags!=WILD)||(s.cb!=FIELD&&s.cb!=INIT_BATTLE)||!pc_neutral()||!pc_live_frame(&p->lease,0))pc_live_stop("wild transition");}
+- s=sample();if(!pc_exp_step_scope(&s))pc_live_stop("wild instruction entry");
++  if(!pc_wild_transition(&s)||s.x!=48||s.y!=14||!pc_exit_snapshot(&p->dispatch.exit)||!pc_live_frame(&p->lease,0)){pc_transition_log("return-init-reject",&s,route.index,route.pending,route.nx,route.ny);pc_live_stop("wild transition");}}
++ s=sample();if(!pc_wild_transition(&s)||s.x!=48||s.y!=14||!pc_exp_step_scope(&s))pc_live_stop("wild instruction entry");
+  PCSnapshot atentry;if(!pc_live_snapshot(&atentry)||memcmp(pre,&atentry,sizeof atentry))pc_live_stop("party changed before instruction entry");
+  printf("PC_BATTLE_START %lu\n",frame);PCExpCollector c={0};FILE*xi=fopen("pc-xi.log","wx");if(!xi)die("XI open");void*cpu=*(void**)core;
+  for(unsigned i=0;i<PC_WILD_STEP_BUDGET;i++){
