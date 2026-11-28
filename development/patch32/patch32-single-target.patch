@@ -1,0 +1,164 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3037,8 +3037,8 @@
+     return TRUE;
+ }
+ 
+-/* Double controller supplies an explicit target; single controller still emits
+- * an opponent-only target. Keep self/ally moves out of the single ABI. */
++/* Both owned controllers return the native slot and explicit battler target.
++ * Ally support is only considered for live doubles partners. */
+ struct SGTacticalPlan
+ {
+     enum Move move;
+@@ -3096,7 +3096,7 @@
+     u32 sum = 0;
+     for (u32 i = 0; i < 3; i++)
+         if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
+-    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    for (enum BattlerId foe = 1; foe < 4 && foe < gBattlersCount; foe += 2)
+     {
+         if (!IsBattlerAlive(foe)) continue;
+         enum Type types[3];
+@@ -3154,7 +3154,8 @@
+     u32 partnerHit = SGTacticalPartnerHit(battler, foe, plan);
+     bool32 durable = direct && direct * 3 < foeHP && hp * 2 > maxHP && incoming * 2 < hp;
+     u32 side = gSideStatuses[GetBattlerSide(battler)];
+-    bool32 ally = IsBattlerAlive(partner);
++    bool32 doubles = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) != 0;
++    bool32 ally = doubles && partner < gBattlersCount && IsBattlerAlive(partner);
+     enum BattleMoveEffects effect = GetMoveEffect(move);
+     if (move == MOVE_HELPING_HAND && effect == EFFECT_HELPING_HAND && kind == TARGET_ALLY
+         && ally && partnerHit && partnerHit < foeHP && partnerHit * 3 / 2 >= foeHP
+@@ -3192,8 +3193,9 @@
+     }
+     if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
+     {
+-        if (!ally || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)) return 0;
+-        return SGTacticalSpeedFlip(battler, foe, 2, 1) || SGTacticalSpeedFlip(partner, foe, 2, 1) ? 6500 : 0;
++        if ((doubles && !ally) || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)) return 0;
++        return SGTacticalSpeedFlip(battler, foe, 2, 1)
++            || (ally && SGTacticalSpeedFlip(partner, foe, 2, 1)) ? 6500 : 0;
+     }
+     if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
+     if (move == MOVE_SWORDS_DANCE && effect == EFFECT_ATTACK_UP_2 && physical > special
+@@ -3258,6 +3260,36 @@
+     return SGTacticalRankWithPlan(battler, foe, info, mask, slot, single, NULL);
+ }
+ 
++/* Match the native manual cursor rule for single battles: TARGET_USER
++ * returns the actor, selected and admitted opponent-only spread moves return
++ * the sole foe. No ally-only selection or invalid target can consume a receipt. */
++static bool32 SGTacticalSelectSingle(enum BattlerId battler, const struct ChooseMoveStruct *info,
++                                     u8 mask, u8 *slot, u8 *target)
++{
++    if (slot == NULL || target == NULL || info == NULL || battler != 0
++        || gBattlersCount != 2 || (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || !IsBattlerAlive(battler) || !IsBattlerAlive(1)) return FALSE;
++    u8 bestSlot = MAX_MON_MOVES, bestTarget = 1;
++    u32 bestScore = SGTacticalRank(battler, 1, info, mask, &bestSlot, TRUE);
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        if ((mask & (1u << i)) || !info->currentPp[i]) continue;
++        u8 supportTarget = 4;
++        u32 score = SGTacticalSupport(battler, 1, info->moves[i], info, mask, NULL, &supportTarget);
++        if (score > bestScore && supportTarget == battler
++            && GetBattlerMoveTargetType(battler, info->moves[i]) == TARGET_USER)
++        {
++            bestScore = score;
++            bestSlot = i;
++            bestTarget = battler;
++        }
++    }
++    if (!bestScore || bestSlot >= MAX_MON_MOVES || !IsBattlerAlive(bestTarget)) return FALSE;
++    *slot = bestSlot;
++    *target = bestTarget;
++    return TRUE;
++}
++
+ static bool32 SGTacticalSelectDouble(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target)
+ {
+@@ -3299,14 +3331,13 @@
+ /* Only the original player ChooseMove handler consumes this receipt. The
+  * existing engine still validates the returned slot and target, spends PP,
+  * executes the move, and owns all retry/selection-script behavior. */
+-bool32 SGReconstructionConsumeMoveRequest(enum BattlerId battler, u8 *slot)
+-{
+-    u32 bestScore = 0;
+-    u8 bestSlot = MAX_MON_MOVES;
++bool32 SGReconstructionConsumeMoveRequest(enum BattlerId battler, u8 *slot, u8 *target)
++{
++    u8 bestSlot, bestTarget;
+ 
+     if (!SG_RECONSTRUCTION_AUTO_ENABLED || battler != 0)
+         return FALSE;
+-    if (slot == NULL || !IsBattleControllerActiveOnLocal(battler)
++    if (slot == NULL || target == NULL || !IsBattleControllerActiveOnLocal(battler)
+         || sSGReconstructionReceipt.phase != SG_RECEIPT_REQUEST
+         || !SGReconstructionSameContext(battler))
+         goto fallback;
+@@ -3332,9 +3363,7 @@
+             || info->currentPp[i] > info->maxPp[i])
+             goto fallback;
+ 
+-    bestScore = SGTacticalRank(battler, 1, info, sSGReconstructionReceipt.unusableMask, &bestSlot, TRUE);
+-    if (!bestScore) goto fallback;
+-    if (bestSlot >= MAX_MON_MOVES)
++    if (!SGTacticalSelectSingle(battler, info, sSGReconstructionReceipt.unusableMask, &bestSlot, &bestTarget))
+         goto fallback;
+ 
+     // Consume before returning; rejection or cancellation stays manual this turn.
+@@ -3348,6 +3377,7 @@
+         sSGTrainerNotice.foeParty = gBattlerPartyIndexes[1];
+     }
+     *slot = bestSlot;
++    *target = bestTarget;
+     return TRUE;
+ 
+ fallback:
+--- a/src/battle_controller_player.c
++++ b/src/battle_controller_player.c
+@@ -2318,8 +2318,8 @@
+ void PlayerHandleChooseMove(enum BattlerId battler)
+ {
+     u8 slot;
++    u8 target = GetOpposingSideBattler(battler);
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-    u8 target = GetOpposingSideBattler(battler);
+     if (JOY_HELD(B_BUTTON))
+         SGReconstructionDoubleCancelTurn(battler);
+ #endif
+@@ -2329,18 +2329,14 @@
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+     if (!JOY_HELD(B_BUTTON) && ((gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
+         ? SGReconstructionConsumeDoubleMoveRequest(battler, &slot, &target)
+-        : SGReconstructionConsumeMoveRequest(battler, &slot)))
++        : SGReconstructionConsumeMoveRequest(battler, &slot, &target)))
+ #else
+-    if (!JOY_HELD(B_BUTTON) && SGReconstructionConsumeMoveRequest(battler, &slot))
++    if (!JOY_HELD(B_BUTTON) && SGReconstructionConsumeMoveRequest(battler, &slot, &target))
+ #endif
+     {
+-        // Same native return as a manual direct-target selection, no gimmick.
++        // Same native return as manual selection, with the admitted target and no gimmick.
+         BtlController_EmitTwoReturnValues(battler, B_COMM_TO_ENGINE, B_ACTION_EXEC_SCRIPT,
+-#if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+                                           slot | (target << 8));
+-#else
+-                                          slot | (GetOpposingSideBattler(battler) << 8));
+-#endif
+         // No move-menu sprites are created by this path. Only hide live,
+         // existing sprites; the native callbacks own their destruction.
+         if (gBattleStruct->gimmick.triggerSpriteId < MAX_SPRITES
+--- a/include/battle_util.h
++++ b/include/battle_util.h
+@@ -263,7 +263,7 @@
+ enum SGReconstructionFightResult SGReconstructionCheckFight(enum BattlerId battler);
+ void SGReconstructionRecordMoveRequest(enum BattlerId battler);
+ bool32 SGReconstructionHasMoveRequest(enum BattlerId battler);
+-bool32 SGReconstructionConsumeMoveRequest(enum BattlerId battler, u8 *slot);
++bool32 SGReconstructionConsumeMoveRequest(enum BattlerId battler, u8 *slot, u8 *target);
+ /* Double-only entry points have no effect on the accepted single path. */
+ bool32 SGReconstructionConsumeDoubleMoveRequest(enum BattlerId battler, u8 *slot, u8 *target);
+ void SGReconstructionDoubleCancelTurn(enum BattlerId battler);
