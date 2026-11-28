@@ -1,0 +1,143 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2974,6 +2974,118 @@
+     return reduced < speed;
+ }
+ 
++/* Read-only denial prediction. Estimate the worst percent of a live owned
++ * battler's HP that a known ordinary attack could remove. Unmodelled attack
++ * effects are unknown rather than zero; never lock a foe into such a move. */
++static bool32 SGTacticalDenialHit(enum BattlerId actor, enum BattlerId foe,
++                                 enum Move move, u32 *percent)
++{
++    enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
++    if (IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT
++        || (target != TARGET_SELECTED && target != TARGET_BOTH)) return FALSE;
++    enum Type foeTypes[3];
++    GetBattlerTypes(foe, FALSE, foeTypes);
++    *percent = 0;
++    for (u32 i = 0; i < 3; i++)
++        if (foeTypes[i] <= TYPE_NONE || foeTypes[i] >= TYPE_STELLAR) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++    {
++        enum BattlerId victim = i;
++        if (GetBattlerSide(victim) != GetBattlerSide(actor) || !IsBattlerAlive(victim)) continue;
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        for (u32 j = 0; j < 3; j++)
++            if (types[j] <= TYPE_NONE || types[j] >= TYPE_STELLAR) return FALSE;
++        u32 hit = SGTacticalDamage(foe, victim, move, foeTypes, types);
++        u32 p = hit * 100 / gBattleMons[victim].hp;
++        if (p > 200) p = 200;
++        if (p > *percent) *percent = p;
++    }
++    return TRUE;
++}
++
++/* Reuse native AI's last-move denial idea, but only lock a move when its
++ * remaining utility appears limited by sampled state. Never inspect
++ * the opponent's selected action or run the mutating AI simulator. */
++static u32 SGTacticalDenial(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    enum Move last = gLastMoves[foe];
++    bool32 encore = move == MOVE_ENCORE;
++    if (last == MOVE_NONE || last >= MOVES_COUNT
++        || SGTacticalSideTrait(foe, ABILITY_AROMA_VEIL)
++        || SGTacticalHeld(foe, HOLD_EFFECT_MENTAL_HERB)
++        || GetActiveGimmick(foe) == GIMMICK_DYNAMAX
++        || gBattleMons[foe].volatiles.disabledMove != MOVE_NONE
++        || gBattleMons[foe].volatiles.encoredMove != MOVE_NONE
++        || (encore && IsMoveEncoreBanned(last))) return 0;
++    /* No tie/priority guess. Approximate speed cannot guarantee order. */
++    u32 own = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
++    if (!own || !other || own == other
++        || ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) ? own > other : own < other)) return 0;
++    s32 priority = GetMovePriority(move);
++    u32 alternative = 0, count = 0, lastHit = 0;
++    bool32 present = FALSE, status = IsBattleMoveStatus(last);
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        if (GetMovePriority(m) > priority
++            || (IsBattleMoveStatus(m) && SGTacticalTrait(foe, ABILITY_PRANKSTER))) return 0;
++        if (m == last)
++        {
++            present = TRUE;
++            if (!status && !SGTacticalDenialHit(actor, foe, m, &lastHit)) return 0;
++            continue;
++        }
++        count++;
++        if (!IsBattleMoveStatus(m))
++        {
++            u32 hit;
++            if (!SGTacticalDenialHit(actor, foe, m, &hit)) return 0;
++            if (hit > alternative) alternative = hit;
++        }
++    }
++    if (!present || !count) return 0;
++    if (!encore)
++    {
++        if (status || lastHit < 40 || lastHit < alternative + 25 || lastHit * 2 < alternative * 3) return 0;
++        return lastHit >= 100 ? 90 : 78;
++    }
++    if (alternative < 40) return 0;
++    if (!status)
++        return lastHit <= 20 && alternative >= lastHit + 30 && alternative >= lastHit * 2 ? 82 : 0;
++    /* Repeated recovery/setup is often GOOD for the enemy. Only allow
++     * expired-value support (active screen/Tailwind or capped boosts). */
++    u32 sideIndex = GetBattlerSide(foe);
++    u32 side = gSideStatuses[sideIndex];
++    switch (GetMoveEffect(last))
++    {
++    case EFFECT_REFLECT:
++        if (!(side & SIDE_STATUS_REFLECT) || gSideTimers[sideIndex].reflectTimer < 3) return 0;
++        break;
++    case EFFECT_LIGHT_SCREEN:
++        if (!(side & SIDE_STATUS_LIGHTSCREEN) || gSideTimers[sideIndex].lightscreenTimer < 3) return 0;
++        break;
++    case EFFECT_TAILWIND:
++        if (!(side & SIDE_STATUS_TAILWIND) || gSideTimers[sideIndex].tailwindTimer < 3) return 0;
++        break;
++    case EFFECT_ATTACK_UP_2: if (gBattleMons[foe].statStages[STAT_ATK] != MAX_STAT_STAGE) return 0; break;
++    case EFFECT_CALM_MIND:
++        if (gBattleMons[foe].statStages[STAT_SPATK] != MAX_STAT_STAGE
++            || gBattleMons[foe].statStages[STAT_SPDEF] != MAX_STAT_STAGE) return 0;
++        break;
++    case EFFECT_DRAGON_DANCE:
++        if (gBattleMons[foe].statStages[STAT_ATK] != MAX_STAT_STAGE
++            || gBattleMons[foe].statStages[STAT_SPEED] != MAX_STAT_STAGE) return 0;
++        break;
++    default: return 0;
++    }
++    /* Contrary would make repeated boosts harmful to the foe, but avoid
++     * assumptions about unusual effect interactions and Simple. */
++    if (SGTacticalTrait(foe, ABILITY_CONTRARY)) return 0;
++    return 90;
++}
++
+ static bool32 SGTacticalStatusBlocked(enum BattlerId foe, enum Move move, const enum Type types[3])
+ {
+     if (gBattleMons[foe].volatiles.substitute
+@@ -3070,6 +3182,11 @@
+         default: return 0;
+         }
+     }
++    else if ((move == MOVE_ENCORE && effect == EFFECT_ENCORE)
++        || (move == MOVE_DISABLE && effect == EFFECT_DISABLE))
++    {
++        value = SGTacticalDenial(battler, foe, move);
++    }
+     else if (move == MOVE_TAUNT && effect == EFFECT_TAUNT)
+     {
+         if (gBattleMons[foe].volatiles.tauntTimer || SGTacticalTrait(foe, ABILITY_OBLIVIOUS)
+@@ -3190,6 +3307,9 @@
+     {
+         if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
+     }
++    if ((move == MOVE_ENCORE || move == MOVE_DISABLE)
++        && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
++        return score / 4;
+     if (!IsBattleMoveStatus(move) && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+         return score / 4;
+     return score;
