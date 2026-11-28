@@ -1,0 +1,103 @@
+--- a/src/battle_main.c
++++ b/src/battle_main.c
+@@ -4409,6 +4409,38 @@
+     STATE_SELECTION_SCRIPT_MAY_RUN
+ };
+ 
++/* Read only a current-turn engine-accepted foe action, never the early AI
++ * proposal. Forced/encored/gimmick actions are deliberately not certified.
++ * The result is an intention, not a guarantee of execution or damage. */
++bool32 SGReadCommittedFoeMove(enum BattlerId actor, enum BattlerId foe, enum Move *move, u8 *target);
++bool32 SGReadCommittedFoeMove(enum BattlerId actor, enum BattlerId foe, enum Move *move, u8 *target)
++{
++    if (gBattleMainFunc != HandleTurnActionSelectionState || gBattleStruct == NULL
++        || gBattleResources == NULL || move == NULL || target == NULL
++        || actor >= gBattlersCount || foe >= gBattlersCount || actor >= MAX_BATTLERS_COUNT || foe >= MAX_BATTLERS_COUNT
++        || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe)
++        || gBattleCommunication[actor] != STATE_WAIT_ACTION_CASE_CHOSEN
++        || !IsBattlerAlive(actor) || !IsBattlerAlive(foe)
++        || (gBattleCommunication[foe] != STATE_WAIT_ACTION_CONFIRMED_STANDBY
++            && gBattleCommunication[foe] != STATE_WAIT_ACTION_CONFIRMED)
++        || gChosenActionByBattler[foe] != B_ACTION_USE_MOVE
++        || gBattleMons[foe].volatiles.multipleTurns || gBattleMons[foe].volatiles.rechargeTimer
++        || gBattleMons[foe].volatiles.encoredMove != MOVE_NONE
++        || GetActiveGimmick(foe) != GIMMICK_NONE || (gBattleStruct->gimmick.toActivate & (1u << foe)))
++        return FALSE;
++    u32 slot = gBattleStruct->chosenMovePositions[foe];
++    enum Move selected = gChosenMoveByBattler[foe];
++    u8 selectedTarget = gBattleStruct->moveTarget[foe];
++    if (slot >= MAX_MON_MOVES || selected == MOVE_NONE || selected >= MOVES_COUNT
++        || gBattleMons[foe].moves[slot] != selected || !gBattleMons[foe].pp[slot]
++        || selectedTarget >= gBattlersCount || selectedTarget >= MAX_BATTLERS_COUNT
++        || !IsBattlerAlive(selectedTarget))
++        return FALSE;
++    *move = selected;
++    *target = selectedTarget;
++    return TRUE;
++}
++
+ static void HandleTurnActionSelectionState(void)
+ {
+     s32 i;
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2780,6 +2780,8 @@
+ /* Player-owned tactical policy. This is an estimate, not the native damage
+  * simulator: never call AI_CalcDamage or CanSetNonVolatileStatus here because
+  * they can modify shared battle state. Native move execution stays unchanged. */
++bool32 SGReadCommittedFoeMove(enum BattlerId actor, enum BattlerId foe, enum Move *move, u8 *target);
++
+ static u32 GetStatValueWithStages(enum BattlerId battler, enum Stat stat);
+ 
+ static u32 SGTacticalStat(enum BattlerId battler, enum Stat stat)
+@@ -3086,6 +3088,41 @@
+     return 90;
+ }
+ 
++/* Committed intentions can increase an already legal tactical score, but
++ * cannot bypass immunity, move masks, existing denial gates, or future threat
++ * checks. Do not use uncertain speed or priority as a guaranteed turn order. */
++static u32 SGTacticalCommittedBonus(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 value)
++{
++    enum Move committed;
++    u8 target;
++    if (!value || (move != MOVE_DISABLE && move != MOVE_ENCORE && move != MOVE_TAUNT)
++        || !SGReadCommittedFoeMove(actor, foe, &committed, &target)) return value;
++    u32 own = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
++    if (!own || !other || own == other
++        || ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) ? own > other : own < other)
++        || GetMovePriority(committed) > GetMovePriority(move)
++        || (IsBattleMoveStatus(committed) && SGTacticalTrait(foe, ABILITY_PRANKSTER))) return value;
++    if (move == MOVE_TAUNT && IsBattleMoveStatus(committed))
++    {
++        switch (GetMoveEffect(committed))
++        {
++        case EFFECT_ATTACK_UP_2: case EFFECT_CALM_MIND: case EFFECT_DRAGON_DANCE:
++        case EFFECT_RESTORE_HP: case EFFECT_ROOST: case EFFECT_REFLECT:
++        case EFFECT_LIGHT_SCREEN: case EFFECT_TAILWIND: case EFFECT_NON_VOLATILE_STATUS:
++        case EFFECT_CONFUSE: case EFFECT_PROTECT: case EFFECT_HELPING_HAND:
++            return value + 15 > 100 ? 100 : value + 15;
++        default: return value;
++        }
++    }
++    if (IsBattleMoveStatus(committed)) return value;
++    enum MoveTarget kind = GetBattlerMoveTargetType(foe, committed);
++    if (kind != TARGET_BOTH && (kind != TARGET_SELECTED || GetBattlerSide(target) != GetBattlerSide(actor))) return value;
++    if ((move == MOVE_DISABLE && committed == gLastMoves[foe])
++        || (move == MOVE_ENCORE && committed != gLastMoves[foe]))
++        return value + 10 > 100 ? 100 : value + 10;
++    return value;
++}
++
+ static bool32 SGTacticalStatusBlocked(enum BattlerId foe, enum Move move, const enum Type types[3])
+ {
+     if (gBattleMons[foe].volatiles.substitute
+@@ -3246,7 +3283,7 @@
+         else return 0;
+         if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
+     }
+-    return value * SGTacticalAccuracy(battler, foe, move);
++    return SGTacticalCommittedBonus(battler, foe, move, value) * SGTacticalAccuracy(battler, foe, move);
+ }
+ 
+ static bool32 SGTacticalFakeOut(enum BattlerId battler, enum BattlerId foe, enum Move move)
