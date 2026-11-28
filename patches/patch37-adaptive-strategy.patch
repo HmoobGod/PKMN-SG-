@@ -1,0 +1,222 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2868,9 +2868,80 @@
+     damage = uq4_12_multiply_by_int_half_down(stab, damage);
+     damage = uq4_12_multiply_by_int_half_down(type, damage);
+     damage = uq4_12_multiply_by_int_half_down(ailment, damage);
++    /* Saturation keeps the final fixed-point product in u32 range. */
++    if (damage > 65535) damage = 65535;
+     damage = uq4_12_multiply_by_int_half_down(screen, damage);
+     return damage ? damage : 1;
+ }
++/* Read-only estimates matching the ordinary native pre-roll order. Raw
++ * traits may be suppressed; these remain modeled ranges, not guarantees. */
++static bool32 SGTacticalActiveHeld(enum BattlerId battler, enum HoldEffect effect)
++{
++    return !(gFieldStatuses & STATUS_FIELD_MAGIC_ROOM)
++        && !gBattleMons[battler].volatiles.embargo
++        && !SGTacticalTrait(battler, ABILITY_KLUTZ)
++        && SGTacticalHeld(battler, effect);
++}
++
++static uq4_12_t SGTacticalWeather(enum BattlerId attacker, enum BattlerId defender, enum Type type)
++{
++    u32 weather = gBattleWeather;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && (SGTacticalTrait(i, ABILITY_CLOUD_NINE) || SGTacticalTrait(i, ABILITY_AIR_LOCK)))
++            weather = B_WEATHER_NONE;
++    if (SGTacticalTrait(attacker, ABILITY_MEGA_SOL)) weather = B_WEATHER_SUN_NORMAL;
++    if (SGTacticalActiveHeld(defender, HOLD_EFFECT_UTILITY_UMBRELLA)) return UQ_4_12(1.0);
++    if (weather & B_WEATHER_SUN_NORMAL)
++        return type == TYPE_FIRE ? UQ_4_12(1.5) : type == TYPE_WATER ? UQ_4_12(0.5) : UQ_4_12(1.0);
++    if (weather & B_WEATHER_RAIN_NORMAL)
++        return type == TYPE_WATER ? UQ_4_12(1.5) : type == TYPE_FIRE ? UQ_4_12(0.5) : UQ_4_12(1.0);
++    return UQ_4_12(1.0);
++}
++
++static uq4_12_t SGTacticalSpread(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4) return UQ_4_12(1.0);
++    enum MoveTarget kind = GetBattlerMoveTargetType(actor, move);
++    if (kind != TARGET_BOTH && kind != TARGET_FOES_AND_ALLY) return UQ_4_12(1.0);
++    u32 count = !(gAbsentBattlerFlags & (1u << foe)) + !(gAbsentBattlerFlags & (1u << (foe ^ 2)));
++    if (kind == TARGET_FOES_AND_ALLY) count += !(gAbsentBattlerFlags & (1u << (actor ^ 2)));
++    if (count == 2) return B_MULTIPLE_TARGETS_DMG >= GEN_4 ? UQ_4_12(0.75) : UQ_4_12(0.5);
++    if (count >= 3 && B_MULTIPLE_TARGETS_DMG >= GEN_4) return UQ_4_12(0.75);
++    return UQ_4_12(1.0);
++}
++
++static uq4_12_t SGTacticalOther(enum BattlerId actor, enum BattlerId foe, uq4_12_t type, uq4_12_t screen)
++{
++    uq4_12_t attack = UQ_4_12(1.0), defend = UQ_4_12(1.0), item = UQ_4_12(1.0);
++    if (type <= UQ_4_12(0.5) && SGTacticalTrait(actor, ABILITY_TINTED_LENS)) attack = UQ_4_12(2.0);
++    if (type >= UQ_4_12(2.0) && SGTacticalTrait(actor, ABILITY_NEUROFORCE)) attack = UQ_4_12(1.25);
++    if (gBattleMons[foe].hp == gBattleMons[foe].maxHP)
++    {
++        if (SGTacticalTrait(foe, ABILITY_MULTISCALE)) defend = uq4_12_multiply_half_down(defend, UQ_4_12(0.5));
++        if (SGTacticalTrait(foe, ABILITY_SHADOW_SHIELD)) defend = uq4_12_multiply_half_down(defend, UQ_4_12(0.5));
++    }
++    if (type >= UQ_4_12(2.0))
++    {
++        if (SGTacticalTrait(foe, ABILITY_FILTER)) defend = uq4_12_multiply_half_down(defend, UQ_4_12(0.75));
++        if (SGTacticalTrait(foe, ABILITY_SOLID_ROCK)) defend = uq4_12_multiply_half_down(defend, UQ_4_12(0.75));
++        if (SGTacticalTrait(foe, ABILITY_PRISM_ARMOR)) defend = uq4_12_multiply_half_down(defend, UQ_4_12(0.75));
++        if (SGTacticalActiveHeld(actor, HOLD_EFFECT_EXPERT_BELT)) item = UQ_4_12(1.2);
++    }
++    if (SGTacticalActiveHeld(actor, HOLD_EFFECT_LIFE_ORB)) item = uq4_12_multiply_half_down(item, UQ_4_12(1.3));
++    /* Native raw-speed order matters for fixed-point rounding. */
++    if (gBattleMons[actor].speed >= gBattleMons[foe].speed)
++    {
++        screen = uq4_12_multiply_half_down(screen, attack);
++        screen = uq4_12_multiply_half_down(screen, defend);
++    }
++    else
++    {
++        screen = uq4_12_multiply_half_down(screen, defend);
++        screen = uq4_12_multiply_half_down(screen, attack);
++    }
++    return uq4_12_multiply_half_down(screen, item);
++}
++
+ static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+@@ -2898,14 +2969,24 @@
+         return (struct SGTacticalRange){0};
+     u32 base = CalculateBaseDamage(power, atk, level, def);
+     if (base > 65535) base = 65535;
+-    uq4_12_t stab = SGTacticalType(ownTypes, type) ? UQ_4_12(1.5) : UQ_4_12(1.0);
++    base = uq4_12_multiply_by_int_half_down(SGTacticalSpread(battler, foe, move), base);
++    base = uq4_12_multiply_by_int_half_down(SGTacticalWeather(battler, foe, type), base);
++    /* Saturate extreme model values before fixed-point products. */
++    if (base > 65535) base = 65535;
++    uq4_12_t stab = SGTacticalType(ownTypes, type)
++        || (type == TYPE_DRAGON && SGTacticalTrait(battler, ABILITY_LIKE_A_DRAGON))
++        ? (SGTacticalTrait(battler, ABILITY_ADAPTABILITY) ? UQ_4_12(2.0) : UQ_4_12(1.5)) : UQ_4_12(1.0);
+     uq4_12_t ailment = UQ_4_12(1.0), screen = UQ_4_12(1.0);
+     if ((physical && (gBattleMons[battler].status1 & STATUS1_BURN)
+          && !SGTacticalTrait(battler, ABILITY_GUTS))
+         || (!physical && (gBattleMons[battler].status1 & STATUS1_FROSTBITE)))
+         ailment = UQ_4_12(0.5);
+     if (gSideStatuses[GetBattlerSide(foe)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+-        screen = UQ_4_12(0.5); /* retain conservative doubles estimate */
++        screen = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) ? UQ_4_12(0.667) : UQ_4_12(0.5);
++    if (SGTacticalTrait(battler, ABILITY_INFILTRATOR) || SGTacticalTrait(battler, ABILITY_VOIDTOUCH)
++        || (SGTacticalTrait(battler, ABILITY_TIDAL_DEITY) && gBattleMons[battler].hp == gBattleMons[battler].maxHP))
++        screen = UQ_4_12(1.0);
++    screen = SGTacticalOther(battler, foe, modifier, screen);
+     return (struct SGTacticalRange){
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_LO, stab, modifier, ailment, screen),
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_HI, stab, modifier, ailment, screen)
+@@ -3331,17 +3412,23 @@
+     enum BattlerId target;
+ };
+ 
+-static u32 SGTacticalPlainHit(enum BattlerId actor, enum BattlerId foe, enum Move move,
++static struct SGTacticalRange SGTacticalPlainRange(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const enum Type ownTypes[3])
+ {
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move)
+         || GetMoveEffect(move) != EFFECT_HIT || GetMoveTarget(move) != TARGET_SELECTED
+-        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED) return 0;
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED) return (struct SGTacticalRange){0};
+     enum Type types[3];
+     GetBattlerTypes(foe, FALSE, types);
+     for (u32 i = 0; i < ARRAY_COUNT(types); i++)
+-        if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return 0;
+-    return SGTacticalDamage(actor, foe, move, ownTypes, types);
++        if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return (struct SGTacticalRange){0};
++    return SGTacticalDamageRange(actor, foe, move, ownTypes, types);
++}
++
++static u32 SGTacticalPlainHit(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                             const enum Type ownTypes[3])
++{
++    return SGTacticalPlainRange(actor, foe, move, ownTypes).high;
+ }
+ 
+ static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
+@@ -3355,7 +3442,7 @@
+         || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+-    return SGTacticalPlainHit(partner, foe, plan->move, types) * 85 / 100;
++    return SGTacticalPlainRange(partner, foe, plan->move, types).low;
+ }
+ 
+ /* Only a same-turn, receipt-backed partner choice may influence scoring.
+@@ -3372,8 +3459,21 @@
+     if ((move == MOVE_ENCORE || move == MOVE_DISABLE)
+         && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+         return score / 4;
+-    if (!IsBattleMoveStatus(move) && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+-        return score / 4;
++    if (!IsBattleMoveStatus(move))
++    {
++        u32 partnerHit = SGTacticalPartnerHit(battler, foe, plan);
++        u32 hp = gBattleMons[foe].hp;
++        if (partnerHit >= hp) return score / 4;
++        if (partnerHit && SGTacticalAccuracy(battler, foe, move) == 100
++            && !(gBattleMons[battler].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++            && !gBattleMons[battler].volatiles.confusionTurns)
++        {
++            enum Type types[3];
++            GetBattlerTypes(battler, FALSE, types);
++            u32 low = SGTacticalPlainRange(battler, foe, move, types).low;
++            if (low && low < hp && low + partnerHit >= hp && score < 15000) return 15000;
++        }
++    }
+     return score;
+ }
+ 
+@@ -3415,6 +3515,22 @@
+     return speed && other >= speed && speed * numerator / denominator > other;
+ }
+ 
++/* Bounded three-action setup payoff: current hit estimates scaled by
++ * native stage ratios, no hypothetical writes or future RNG. Only reward
++ * a modeled improvement when current pressure permits three actions. */
++static u32 SGTacticalSetupBonus(enum BattlerId actor, enum Stat stat, u32 stages,
++                                u32 hit, u32 foeHP, u32 incoming)
++{
++    int before = gBattleMons[actor].statStages[stat];
++    if (before < 0 || before >= MAX_STAT_STAGE || !hit || !incoming
++        || incoming * 3 >= gBattleMons[actor].hp || hit * 3 >= foeHP) return 0;
++    u32 after = before + stages;
++    if (after > MAX_STAT_STAGE) after = MAX_STAT_STAGE;
++    u32 boosted = hit * gStatStageRatios[after][0] * gStatStageRatios[before][1]
++        / (gStatStageRatios[after][1] * gStatStageRatios[before][0]);
++    return boosted * 2 >= foeHP && boosted * 2 > hit * 3 ? 1800 : 0;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -3459,7 +3575,7 @@
+         if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
+             || gBattleMons[battler].volatiles.healBlock || hp * 100 > maxHP * 45
+             || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
+-        return 9000;
++        return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + maxHP / 2 ? 11000 : 9000;
+     }
+     if (move == MOVE_PROTECT && effect == EFFECT_PROTECT)
+     {
+@@ -3505,14 +3621,15 @@
+     }
+     if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
+     if (move == MOVE_SWORDS_DANCE && effect == EFFECT_ATTACK_UP_2 && physical > special
+-        && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE) return 6400;
++        && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE) return 6400 + SGTacticalSetupBonus(battler, STAT_ATK, 2, physical, foeHP, incoming);
+     if (move == MOVE_CALM_MIND && effect == EFFECT_CALM_MIND && special > physical
+         && gBattleMons[battler].statStages[STAT_SPATK] <= DEFAULT_STAT_STAGE
+-        && gBattleMons[battler].statStages[STAT_SPDEF] < MAX_STAT_STAGE) return 5800;
++        && gBattleMons[battler].statStages[STAT_SPDEF] < MAX_STAT_STAGE) return 5800 + SGTacticalSetupBonus(battler, STAT_SPATK, 1, special, foeHP, incoming);
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE && physical > special
+         && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE
+         && gBattleMons[battler].statStages[STAT_SPEED] < MAX_STAT_STAGE)
+-        return SGTacticalSpeedFlip(battler, foe, 3, 2) ? 6900 : 4600;
++        return (SGTacticalSpeedFlip(battler, foe, 3, 2) ? 6900 : 4600)
++            + SGTacticalSetupBonus(battler, STAT_ATK, 1, physical, foeHP, incoming);
+     return 0;
+ }
+ 
