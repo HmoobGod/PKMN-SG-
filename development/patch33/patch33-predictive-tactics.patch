@@ -1,0 +1,259 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2901,6 +2901,79 @@
+     return (percent ? percent : 1) * accuracy;
+ }
+ 
++/* Read the opponent's actual PP-backed moves, not merely its base stats.
++ * The strongest estimate in each category is kept independently. No RNG,
++ * enemy action requests, hidden input or writes to the native battle state. */
++struct SGTacticalThreat
++{
++    u32 physical, special;
++    bool32 known;
++};
++
++static bool32 SGTacticalEnemyMoveAvailable(enum BattlerId foe, u32 slot)
++{
++    enum Move m = gBattleMons[foe].moves[slot];
++    if (!gBattleMons[foe].pp[slot] || m == MOVE_NONE || m >= MOVES_COUNT) return FALSE;
++    if (gBattleMons[foe].volatiles.disabledMove == m) return FALSE;
++    if (gBattleMons[foe].volatiles.encoreTimer && gBattleMons[foe].volatiles.encoredMove != m) return FALSE;
++    if (gBattleMons[foe].volatiles.tauntTimer && IsBattleMoveStatus(m)) return FALSE;
++    return TRUE;
++}
++
++static struct SGTacticalThreat SGTacticalReadThreat(enum BattlerId foe, enum BattlerId victim)
++{
++    struct SGTacticalThreat t = {0};
++    enum Type own[3], other[3];
++    GetBattlerTypes(foe, FALSE, own);
++    GetBattlerTypes(victim, FALSE, other);
++    for (u32 i = 0; i < 3; i++)
++        if (own[i] <= TYPE_NONE || own[i] >= TYPE_STELLAR
++            || other[i] <= TYPE_NONE || other[i] >= TYPE_STELLAR) return t;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (m == MOVE_NONE || m >= MOVES_COUNT) continue;
++        enum MoveTarget target = GetBattlerMoveTargetType(foe, m);
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT
++            || (target != TARGET_SELECTED && target != TARGET_BOTH)) continue;
++        t.known = TRUE;
++        if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        u32 hit = SGTacticalDamage(foe, victim, m, own, other);
++        if (GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL)
++        { if (hit > t.physical) t.physical = hit; }
++        else if (GetMoveCategory(m) == DAMAGE_CATEGORY_SPECIAL)
++        { if (hit > t.special) t.special = hit; }
++    }
++    return t;
++}
++
++static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
++{
++    u32 speed = SGTacticalStat(actor, STAT_SPEED);
++    if (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_TAILWIND) speed *= 2;
++    if (SGTacticalHeld(actor, HOLD_EFFECT_CHOICE_SCARF)) speed = speed * 3 / 2;
++    if (SGTacticalHeld(actor, HOLD_EFFECT_IRON_BALL)) speed /= 2;
++    if ((gBattleMons[actor].status1 & STATUS1_PARALYSIS)
++        && !SGTacticalTrait(actor, ABILITY_QUICK_FEET)) speed /= GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4;
++    return speed;
++}
++
++/* Compare action order before/after a speed change. Ties are uncertain;
++ * do not treat a tie as a guaranteed improvement in the new order. */
++static bool32 SGTacticalSlowFlip(enum BattlerId actor, enum BattlerId foe, bool32 paralysis)
++{
++    u32 speed = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
++    if ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) || !speed || other < speed) return FALSE;
++    if (paralysis)
++        return other / (GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4) < speed;
++    int stage = gBattleMons[foe].statStages[STAT_SPEED];
++    if (stage < 2 || stage > MAX_STAT_STAGE) return FALSE;
++    /* Undo current stage, then apply the actual two-stage decrease. */
++    u32 reduced = other * gStatStageRatios[stage][1] * gStatStageRatios[stage - 2][0]
++        / (gStatStageRatios[stage][0] * gStatStageRatios[stage - 2][1]);
++    return reduced < speed;
++}
++
+ static bool32 SGTacticalStatusBlocked(enum BattlerId foe, enum Move move, const enum Type types[3])
+ {
+     if (gBattleMons[foe].volatiles.substitute
+@@ -2922,22 +2995,24 @@
+     if (!bestDamage || bestDamage * 3 >= gBattleMons[foe].hp
+         || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+         || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
+-        || SGTacticalStatusBlocked(foe, move, types))
++        || SGTacticalStatusBlocked(foe, move, types)
++        || (GetConfig(B_PRANKSTER_DARK_TYPES) >= GEN_7 && SGTacticalType(types, TYPE_DARK)
++            && SGTacticalTrait(battler, ABILITY_PRANKSTER)))
+         return 0;
+-    u32 atk = SGTacticalStat(foe, STAT_ATK), spa = SGTacticalStat(foe, STAT_SPATK);
+-    u32 speed = SGTacticalStat(battler, STAT_SPEED), foeSpeed = SGTacticalStat(foe, STAT_SPEED);
+-    bool32 speedFlip = speed && foeSpeed >= speed && foeSpeed / 2 < speed;
++    struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
++    u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
++    u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
++    bool32 speedFlip = SGTacticalSlowFlip(battler, foe, TRUE);
++    bool32 stageFlip = SGTacticalSlowFlip(battler, foe, FALSE);
+     if (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
+     {
+         enum BattlerId partner = battler ^ 2;
+-        if (IsBattlerAlive(partner))
++        if (partner < gBattlersCount && IsBattlerAlive(partner))
+         {
+-            u32 partnerSpeed = SGTacticalStat(partner, STAT_SPEED);
+-            if (partnerSpeed && foeSpeed >= partnerSpeed && foeSpeed / 2 < partnerSpeed)
+-                speedFlip = TRUE;
++            speedFlip |= SGTacticalSlowFlip(partner, foe, TRUE);
++            stageFlip |= SGTacticalSlowFlip(partner, foe, FALSE);
+         }
+     }
+-    if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM) speedFlip = FALSE;
+     u32 value = 0;
+     enum BattleMoveEffects effect = GetMoveEffect(move);
+     if (effect == EFFECT_NON_VOLATILE_STATUS)
+@@ -2959,6 +3034,11 @@
+             for (u32 i = 0; i < gBattlersCount; i++)
+                 if (IsBattlerAlive(i) && gBattleMons[i].volatiles.uproarTurns) return 0;
+             value = 65;
++            /* Denial is more valuable against an immediate threat, provided
++             * we can move first. Do not claim a guaranteed action order. */
++            if (threat.known && (atk >= gBattleMons[battler].hp || spa >= gBattleMons[battler].hp)
++                && !(gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++                && SGTacticalEffectiveSpeed(battler) > SGTacticalEffectiveSpeed(foe)) value = 90;
+             break;
+         case MOVE_THUNDER_WAVE: case MOVE_GLARE: case MOVE_STUN_SPORE:
+             if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_PARALYSIS
+@@ -2967,7 +3047,7 @@
+             if (move == MOVE_THUNDER_WAVE && (SGTacticalType(types, TYPE_GROUND)
+                 || SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_VOLT_ABSORB)
+                 || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))) return 0;
+-            value = speedFlip ? 58 : 24;
++            value = speedFlip ? 68 : 24;
+             break;
+         case MOVE_WILL_O_WISP:
+             if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_BURN || SGTacticalType(types, TYPE_FIRE)
+@@ -2975,7 +3055,8 @@
+                 || SGTacticalTrait(foe, ABILITY_THERMAL_EXCHANGE) || SGTacticalTrait(foe, ABILITY_PERMAFROST)
+                 || SGTacticalTrait(foe, ABILITY_FLASH_FIRE) || SGTacticalTrait(foe, ABILITY_GUTS)
+                 || SGTacticalTrait(foe, ABILITY_FLARE_BOOST) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_BRN)) return 0;
+-            value = atk > spa ? 58 : 18;
++            /* A known special-only foe offers no physical mitigation payoff. */
++            value = atk > spa ? 68 : (atk ? 18 : 10);
+             break;
+         case MOVE_TOXIC: case MOVE_POISON_POWDER:
+             if ((GetMoveNonVolatileStatus(move) != MOVE_EFFECT_TOXIC && GetMoveNonVolatileStatus(move) != MOVE_EFFECT_POISON)
+@@ -2989,12 +3070,38 @@
+         default: return 0;
+         }
+     }
++    else if (move == MOVE_TAUNT && effect == EFFECT_TAUNT)
++    {
++        if (gBattleMons[foe].volatiles.tauntTimer || SGTacticalTrait(foe, ABILITY_OBLIVIOUS)
++            || SGTacticalSideTrait(foe, ABILITY_AROMA_VEIL)
++            || SGTacticalHeld(foe, HOLD_EFFECT_MENTAL_HERB)) return 0;
++        u32 useful = 0;
++        bool32 lastSupport = FALSE;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !IsBattleMoveStatus(m)) continue;
++            switch (GetMoveEffect(m))
++            {
++            case EFFECT_ATTACK_UP_2: case EFFECT_CALM_MIND: case EFFECT_DRAGON_DANCE:
++            case EFFECT_RESTORE_HP: case EFFECT_ROOST: case EFFECT_REFLECT:
++            case EFFECT_LIGHT_SCREEN: case EFFECT_TAILWIND: case EFFECT_NON_VOLATILE_STATUS:
++            case EFFECT_CONFUSE: case EFFECT_PROTECT: case EFFECT_HELPING_HAND:
++                useful++;
++                if (gLastMoves[foe] == m) lastSupport = TRUE;
++                break;
++            default: break;
++            }
++        }
++        if (!useful) return 0;
++        value = lastSupport ? 82 : (useful >= 2 ? 62 : 38);
++    }
+     else if (move == MOVE_CONFUSE_RAY && effect == EFFECT_CONFUSE)
+     {
+         if (gBattleMons[foe].volatiles.confusionTurns || SGTacticalTrait(foe, ABILITY_OWN_TEMPO)
+             || (gFieldStatuses & STATUS_FIELD_MISTY_TERRAIN) || (gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_SAFEGUARD)
+             || SGTacticalHeld(foe, HOLD_EFFECT_CURE_CONFUSION) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_STATUS)) return 0;
+-        value = 24;
++        value = threat.known && (atk >= gBattleMons[battler].hp / 2 || spa >= gBattleMons[battler].hp / 2) ? 42 : 24;
+     }
+     else
+     {
+@@ -3006,12 +3113,12 @@
+             || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
+             || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return 0;
+         if (move == MOVE_CHARM && effect == EFFECT_ATTACK_DOWN_2 && atk > spa && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))
+-            { stat = STAT_ATK; value = 50; }
++            { stat = STAT_ATK; value = 64; }
+         else if (move == MOVE_EERIE_IMPULSE && effect == EFFECT_SPECIAL_ATTACK_DOWN_2 && spa > atk
+             && !SGTacticalType(types, TYPE_GROUND) && !SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD)
+             && !SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) && !SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))
+-            { stat = STAT_SPATK; value = 50; }
+-        else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && speedFlip)
++            { stat = STAT_SPATK; value = 64; }
++        else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && stageFlip)
+             { stat = STAT_SPEED; value = 54; }
+         else if (move == MOVE_SCREECH && effect == EFFECT_DEFENSE_DOWN_2
+             && SGTacticalStat(battler, STAT_ATK) > SGTacticalStat(battler, STAT_SPATK) && !SGTacticalTrait(foe, ABILITY_BIG_PECKS))
+@@ -3107,7 +3214,7 @@
+         for (u32 i = 0; i < MAX_MON_MOVES; i++)
+         {
+             enum Move move = gBattleMons[foe].moves[i];
+-            if (!gBattleMons[foe].pp[i] || move == MOVE_NONE || move >= MOVES_COUNT
++            if (!SGTacticalEnemyMoveAvailable(foe, i)
+                 || IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT) continue;
+             enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+             if (target != TARGET_SELECTED && target != TARGET_BOTH) continue;
+@@ -3121,9 +3228,8 @@
+ 
+ static bool32 SGTacticalSpeedFlip(enum BattlerId actor, enum BattlerId foe, u32 numerator, u32 denominator)
+ {
+-    u32 speed = SGTacticalStat(actor, STAT_SPEED), other = SGTacticalStat(foe, STAT_SPEED);
++    u32 speed = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
+     if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM) return FALSE;
+-    if ((gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_TAILWIND) != 0) other *= 2;
+     return speed && other >= speed && speed * numerator / denominator > other;
+ }
+ 
+@@ -3181,15 +3287,33 @@
+         return 10000;
+     }
+     if (!durable || partnerHit >= foeHP) return 0;
++    u32 physicalThreat = 0, specialThreat = 0;
++    if (move == MOVE_REFLECT || move == MOVE_LIGHT_SCREEN)
++    {
++        for (enum BattlerId enemy = 1; enemy < 4 && enemy < gBattlersCount; enemy += 2)
++        {
++            if (!IsBattlerAlive(enemy)) continue;
++            struct SGTacticalThreat t = SGTacticalReadThreat(enemy, battler);
++            if (ally)
++            {
++                struct SGTacticalThreat p = SGTacticalReadThreat(enemy, partner);
++                if (p.physical > t.physical) t.physical = p.physical;
++                if (p.special > t.special) t.special = p.special;
++                t.known |= p.known;
++            }
++            physicalThreat += t.known ? t.physical : SGTacticalStat(enemy, STAT_ATK);
++            specialThreat += t.known ? t.special : SGTacticalStat(enemy, STAT_SPATK);
++        }
++    }
+     if (move == MOVE_REFLECT && effect == EFFECT_REFLECT)
+     {
+         if (side & (SIDE_STATUS_REFLECT | SIDE_STATUS_AURORA_VEIL) || (plan && plan->move == MOVE_REFLECT)) return 0;
+-        return incoming && SGTacticalStat(foe, STAT_ATK) > SGTacticalStat(foe, STAT_SPATK) ? (ally ? 6200 : 4400) : 0;
++        return incoming && physicalThreat > specialThreat ? (ally ? 6200 : 4400) : 0;
+     }
+     if (move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN)
+     {
+         if (side & (SIDE_STATUS_LIGHTSCREEN | SIDE_STATUS_AURORA_VEIL) || (plan && plan->move == MOVE_LIGHT_SCREEN)) return 0;
+-        return incoming && SGTacticalStat(foe, STAT_SPATK) > SGTacticalStat(foe, STAT_ATK) ? (ally ? 6200 : 4400) : 0;
++        return incoming && specialThreat > physicalThreat ? (ally ? 6200 : 4400) : 0;
+     }
+     if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
+     {
