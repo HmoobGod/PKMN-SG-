@@ -1,0 +1,122 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2783,6 +2783,7 @@
+ bool32 SGReadCommittedFoeMove(enum BattlerId actor, enum BattlerId foe, enum Move *move, u8 *target);
+ 
+ static u32 GetStatValueWithStages(enum BattlerId battler, enum Stat stat);
++static inline s32 CalculateBaseDamage(u32 power, u32 userFinalAttack, u32 level, u32 targetFinalDefense);
+ 
+ static u32 SGTacticalStat(enum BattlerId battler, enum Stat stat)
+ {
+@@ -2853,28 +2854,40 @@
+     return accuracy > 100 ? 100 : accuracy;
+ }
+ 
+-/* Bounded level/staged-stat approximation, with native type chart and STAB.
+- * Saturate stats for arithmetic safety, preserve the existing move whitelist. */
+-static u32 SGTacticalDamage(enum BattlerId battler, enum BattlerId foe, enum Move move,
++/* Pure scoped model: reuse the native base formula, damage roll order and
++ * half-down fixed-point arithmetic. No battle globals or RNG are written.
++ * Ranges are conditional estimates, NOT exhaustive native damage bounds:
++ * dynamic power/types, abilities, items, criticals, spread, and other native
++ * modifiers can differ. Keep original eligibility and conservative fallbacks. */
++struct SGTacticalRange { u32 low, high; };
++
++static u32 SGTacticalRoll(u32 base, u32 roll, uq4_12_t stab, uq4_12_t type,
++                          uq4_12_t ailment, uq4_12_t screen)
++{
++    u32 damage = base * roll / 100;
++    damage = uq4_12_multiply_by_int_half_down(stab, damage);
++    damage = uq4_12_multiply_by_int_half_down(type, damage);
++    damage = uq4_12_multiply_by_int_half_down(ailment, damage);
++    damage = uq4_12_multiply_by_int_half_down(screen, damage);
++    return damage ? damage : 1;
++}
++static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+     enum Type type = GetMoveType(move);
+     if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+-        return 0;
++        return (struct SGTacticalRange){0};
+     uq4_12_t modifier = SGTacticalTypeModifier(type, foeTypes);
+     if (modifier == 0)
+-        return 0;
++        return (struct SGTacticalRange){0};
+     bool32 physical = GetMoveCategory(move) == DAMAGE_CATEGORY_PHYSICAL;
+     u32 atk = SGTacticalStat(battler, physical ? STAT_ATK : STAT_SPATK);
+     u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
+     u32 level = gBattleMons[battler].level, power = GetMovePower(move);
+     if (!atk || !def || !level || level > 100 || !power || power > 255)
+-        return 0;
++        return (struct SGTacticalRange){0};
+     if (atk > 65535) atk = 65535;
+     if (def > 65535) def = 65535;
+-    if (physical && (gBattleMons[battler].status1 & STATUS1_BURN)
+-        && !SGTacticalTrait(battler, ABILITY_GUTS))
+-        atk = (atk + 1) / 2;
+     /* Obvious immunity/absorption cases; native engine remains final authority. */
+     if ((type == TYPE_GROUND && (SGTacticalTrait(foe, ABILITY_LEVITATE) || SGTacticalTrait(foe, ABILITY_EARTH_EATER)))
+         || (type == TYPE_ELECTRIC && (SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) || SGTacticalTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)))
+@@ -2882,23 +2895,35 @@
+         || (type == TYPE_WATER && (SGTacticalTrait(foe, ABILITY_WATER_ABSORB) || SGTacticalTrait(foe, ABILITY_STORM_DRAIN) || SGTacticalTrait(foe, ABILITY_DRY_SKIN)))
+         || (type == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
+         || (modifier <= GetTypeModifier(TYPE_NORMAL, TYPE_NORMAL) && SGTacticalTrait(foe, ABILITY_WONDER_GUARD)))
+-        return 0;
+-    u32 damage = ((2 * level / 5 + 2) * power * atk / def) / 50 + 2;
+-    /* Cap before fixed-point multiplication; extreme estimates already KO. */
+-    if (damage > 65535) damage = 65535;
+-    damage = uq4_12_multiply_by_int_half_up(modifier, damage);
+-    if (SGTacticalType(ownTypes, type)) damage = damage * 3 / 2;
++        return (struct SGTacticalRange){0};
++    u32 base = CalculateBaseDamage(power, atk, level, def);
++    if (base > 65535) base = 65535;
++    uq4_12_t stab = SGTacticalType(ownTypes, type) ? UQ_4_12(1.5) : UQ_4_12(1.0);
++    uq4_12_t ailment = UQ_4_12(1.0), screen = UQ_4_12(1.0);
++    if ((physical && (gBattleMons[battler].status1 & STATUS1_BURN)
++         && !SGTacticalTrait(battler, ABILITY_GUTS))
++        || (!physical && (gBattleMons[battler].status1 & STATUS1_FROSTBITE)))
++        ailment = UQ_4_12(0.5);
+     if (gSideStatuses[GetBattlerSide(foe)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+-        damage = damage / 2; /* conservative for doubles */
+-    return damage ? damage : 1;
++        screen = UQ_4_12(0.5); /* retain conservative doubles estimate */
++    return (struct SGTacticalRange){
++        SGTacticalRoll(base, DMG_ROLL_PERCENT_LO, stab, modifier, ailment, screen),
++        SGTacticalRoll(base, DMG_ROLL_PERCENT_HI, stab, modifier, ailment, screen)
++    };
++}
++
++static u32 SGTacticalDamage(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3])
++{
++    return SGTacticalDamageRange(battler, foe, move, ownTypes, foeTypes).high;
+ }
+ 
+-static u32 SGTacticalDamageScore(u32 damage, u32 hp, u32 accuracy)
++static u32 SGTacticalDamageScore(struct SGTacticalRange range, u32 hp, u32 accuracy)
+ {
+-    if (!damage || !hp) return 0;
+-    if (damage * 85 / 100 >= hp)
+-        return 200 * accuracy; /* conservative roll estimate, not a guarantee */
+-    u32 percent = damage * 100 / hp;
++    if (!range.high || !hp) return 0;
++    if (range.low >= hp)
++        return 200 * accuracy; /* modeled low roll, not a guarantee */
++    u32 percent = range.high * 100 / hp;
+     if (percent > 100) percent = 100;
+     return (percent ? percent : 1) * accuracy;
+ }
+@@ -3514,9 +3539,10 @@
+         (void)single;
+ #endif
+         if (!targetAllowed) continue;
+-        u32 damage = SGTacticalDamage(battler, foe, move, info->monTypes, foeTypes);
++        struct SGTacticalRange range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
++        u32 damage = range.high;
+         if (!fakeOut && damage > bestDamage) bestDamage = damage;
+-        u32 score = SGTacticalDamageScore(damage, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
++        u32 score = SGTacticalDamageScore(range, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
+         if (fakeOut && damage && score < 10000 && !gBattleMons[foe].volatiles.substitute
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+             && !SGTacticalTrait(battler, ABILITY_SHEER_FORCE) && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK))
