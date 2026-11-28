@@ -1,0 +1,345 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2041,6 +2041,9 @@
+     u16 turn;
+     u8 party[4];
+     u8 selected;
++    u16 move[2];
++    u8 target[2];
++    u8 planLiveMask[2];
+ } sSGDoubleNotice = {0};
+ 
+ void SGReconstructionForgetDoubleNotice(void)
+@@ -2056,7 +2059,7 @@
+         SGReconstructionForgetDoubleNotice();
+ }
+ 
+-static void SGDoubleNoticeRecord(enum BattlerId battler, const struct SGDoubleReceipt *r)
++static void SGDoubleNoticeRecord(enum BattlerId battler, const struct SGDoubleReceipt *r, enum Move move, u8 target)
+ {
+     if (sSGDoubleNotice.resources != r->resources || sSGDoubleNotice.turn != r->turn
+         || memcmp(sSGDoubleNotice.party, r->party, sizeof(r->party)) != 0)
+@@ -2066,6 +2069,9 @@
+         sSGDoubleNotice.turn = r->turn;
+         memcpy(sSGDoubleNotice.party, r->party, sizeof(r->party));
+     }
++    sSGDoubleNotice.move[battler / 2] = move;
++    sSGDoubleNotice.target[battler / 2] = target;
++    sSGDoubleNotice.planLiveMask[battler / 2] = r->liveMask;
+     sSGDoubleNotice.selected |= 1u << battler;
+ }
+ #endif
+@@ -3031,8 +3037,179 @@
+     return TRUE;
+ }
+ 
+-static u32 SGTacticalRank(enum BattlerId battler, enum BattlerId foe,
+-                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single)
++/* Double controller supplies an explicit target; single controller still emits
++ * an opponent-only target. Keep self/ally moves out of the single ABI. */
++struct SGTacticalPlan
++{
++    enum Move move;
++    enum BattlerId target;
++};
++
++static u32 SGTacticalPlainHit(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                             const enum Type ownTypes[3])
++{
++    if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move)
++        || GetMoveEffect(move) != EFFECT_HIT || GetMoveTarget(move) != TARGET_SELECTED
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED) return 0;
++    enum Type types[3];
++    GetBattlerTypes(foe, FALSE, types);
++    for (u32 i = 0; i < ARRAY_COUNT(types); i++)
++        if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return 0;
++    return SGTacticalDamage(actor, foe, move, ownTypes, types);
++}
++
++static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
++                               const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = battler ^ 2;
++    if (plan == NULL || plan->target != foe || !IsBattlerAlive(partner)
++        || !IsBattlerAlive(foe) || plan->move == MOVE_NONE || plan->move >= MOVES_COUNT
++        || (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || gBattleMons[partner].volatiles.confusionTurns
++        || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
++    enum Type types[3];
++    GetBattlerTypes(partner, FALSE, types);
++    return SGTacticalPlainHit(partner, foe, plan->move, types) * 85 / 100;
++}
++
++/* Only a same-turn, receipt-backed partner choice may influence scoring.
++ * A projected KO is not guaranteed: penalize redundant damage, never forbid it. */
++static u32 SGTacticalCoordinate(enum BattlerId battler, enum BattlerId foe,
++                               enum Move move, u32 score, const struct SGTacticalPlan *plan)
++{
++    if (!score || plan == NULL || plan->target != foe || plan->move == MOVE_NONE
++        || plan->move >= MOVES_COUNT) return score;
++    if (IsBattleMoveStatus(move) && IsBattleMoveStatus(plan->move))
++    {
++        if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
++    }
++    if (!IsBattleMoveStatus(move) && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
++        return score / 4;
++    return score;
++}
++
++/* Upper estimate from the foes' current direct-hit move data, not a prediction
++ * of their chosen actions. Ignore unusual effects; require a useful follow-up
++ * and avoid setup when the estimated incoming pressure is too high. */
++static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3])
++{
++    u32 sum = 0;
++    for (u32 i = 0; i < 3; i++)
++        if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        enum Type types[3];
++        GetBattlerTypes(foe, FALSE, types);
++        for (u32 i = 0; i < ARRAY_COUNT(types); i++)
++            if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return 65535;
++        u32 best = 0;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move move = gBattleMons[foe].moves[i];
++            if (!gBattleMons[foe].pp[i] || move == MOVE_NONE || move >= MOVES_COUNT
++                || IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT) continue;
++            enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
++            if (target != TARGET_SELECTED && target != TARGET_BOTH) continue;
++            u32 damage = SGTacticalDamage(foe, battler, move, types, ownTypes);
++            if (damage > best) best = damage;
++        }
++        sum += best;
++    }
++    return sum;
++}
++
++static bool32 SGTacticalSpeedFlip(enum BattlerId actor, enum BattlerId foe, u32 numerator, u32 denominator)
++{
++    u32 speed = SGTacticalStat(actor, STAT_SPEED), other = SGTacticalStat(foe, STAT_SPEED);
++    if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM) return FALSE;
++    if ((gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_TAILWIND) != 0) other *= 2;
++    return speed && other >= speed && speed * numerator / denominator > other;
++}
++
++static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const struct ChooseMoveStruct *info, u8 mask,
++                            const struct SGTacticalPlan *plan, u8 *target)
++{
++    enum BattlerId partner = battler ^ 2;
++    if (move == MOVE_NONE || move >= MOVES_COUNT || !IsBattleMoveStatus(move)
++        || gLastMoves[battler] == move || !IsBattlerAlive(battler) || !IsBattlerAlive(foe)) return 0;
++    enum MoveTarget kind = GetBattlerMoveTargetType(battler, move);
++    if (kind != GetMoveTarget(move) || (kind != TARGET_USER && kind != TARGET_ALLY)) return 0;
++    u32 hp = gBattleMons[battler].hp, maxHP = gBattleMons[battler].maxHP;
++    if (!maxHP || hp > maxHP) return 0;
++    u32 incoming = SGTacticalPressure(battler, info->monTypes);
++    u32 direct = 0, physical = 0, special = 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        if ((mask & (1u << i)) || !info->currentPp[i]) continue;
++        enum Move hit = info->moves[i];
++        u32 damage = SGTacticalPlainHit(battler, foe, hit, info->monTypes);
++        if (damage > direct) direct = damage;
++        if (!damage) continue;
++        if (GetMoveCategory(hit) == DAMAGE_CATEGORY_PHYSICAL && damage > physical) physical = damage;
++        if (GetMoveCategory(hit) == DAMAGE_CATEGORY_SPECIAL && damage > special) special = damage;
++    }
++    u32 foeHP = gBattleMons[foe].hp;
++    u32 partnerHit = SGTacticalPartnerHit(battler, foe, plan);
++    bool32 durable = direct && direct * 3 < foeHP && hp * 2 > maxHP && incoming * 2 < hp;
++    u32 side = gSideStatuses[GetBattlerSide(battler)];
++    bool32 ally = IsBattlerAlive(partner);
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    if (move == MOVE_HELPING_HAND && effect == EFFECT_HELPING_HAND && kind == TARGET_ALLY
++        && ally && partnerHit && partnerHit < foeHP && partnerHit * 3 / 2 >= foeHP
++        && partnerHit / 2 > direct && hp > incoming)
++    {
++        *target = partner;
++        return 10500;
++    }
++    if (kind != TARGET_USER) return 0;
++    *target = battler;
++    if ((move == MOVE_RECOVER && effect == EFFECT_RESTORE_HP) || (move == MOVE_ROOST && effect == EFFECT_ROOST))
++    {
++        if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
++            || gBattleMons[battler].volatiles.healBlock || hp * 100 > maxHP * 45
++            || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
++        return 9000;
++    }
++    if (move == MOVE_PROTECT && effect == EFFECT_PROTECT)
++    {
++        /* Never stall alone or protect twice in a row. The partner must already
++         * have a credible attack that can remove a threatening foe. */
++        if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP) return 0;
++        return 10000;
++    }
++    if (!durable || partnerHit >= foeHP) return 0;
++    if (move == MOVE_REFLECT && effect == EFFECT_REFLECT)
++    {
++        if (side & (SIDE_STATUS_REFLECT | SIDE_STATUS_AURORA_VEIL) || (plan && plan->move == MOVE_REFLECT)) return 0;
++        return incoming && SGTacticalStat(foe, STAT_ATK) > SGTacticalStat(foe, STAT_SPATK) ? (ally ? 6200 : 4400) : 0;
++    }
++    if (move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN)
++    {
++        if (side & (SIDE_STATUS_LIGHTSCREEN | SIDE_STATUS_AURORA_VEIL) || (plan && plan->move == MOVE_LIGHT_SCREEN)) return 0;
++        return incoming && SGTacticalStat(foe, STAT_SPATK) > SGTacticalStat(foe, STAT_ATK) ? (ally ? 6200 : 4400) : 0;
++    }
++    if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
++    {
++        if (!ally || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)) return 0;
++        return SGTacticalSpeedFlip(battler, foe, 2, 1) || SGTacticalSpeedFlip(partner, foe, 2, 1) ? 6500 : 0;
++    }
++    if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
++    if (move == MOVE_SWORDS_DANCE && effect == EFFECT_ATTACK_UP_2 && physical > special
++        && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE) return 6400;
++    if (move == MOVE_CALM_MIND && effect == EFFECT_CALM_MIND && special > physical
++        && gBattleMons[battler].statStages[STAT_SPATK] <= DEFAULT_STAT_STAGE
++        && gBattleMons[battler].statStages[STAT_SPDEF] < MAX_STAT_STAGE) return 5800;
++    if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE && physical > special
++        && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE
++        && gBattleMons[battler].statStages[STAT_SPEED] < MAX_STAT_STAGE)
++        return SGTacticalSpeedFlip(battler, foe, 3, 2) ? 6900 : 4600;
++    return 0;
++}
++
++static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
++                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
+ {
+     u32 bestScore = 0, bestDamage = 0;
+     enum Type foeTypes[3];
+@@ -3061,6 +3238,7 @@
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+             && !SGTacticalTrait(battler, ABILITY_SHEER_FORCE) && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK))
+             score += 1800; /* useful turn denial, below reliable KO */
++        score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+@@ -3068,11 +3246,56 @@
+         enum Move move = info->moves[i];
+         if ((mask & (1u << i)) || move == MOVE_NONE || move >= MOVES_COUNT || !info->currentPp[i]) continue;
+         u32 score = SGTacticalControl(battler, foe, move, foeTypes, bestDamage);
++        score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     return bestScore;
+ }
+ 
++static u32 SGTacticalRank(enum BattlerId battler, enum BattlerId foe,
++                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single)
++{
++    return SGTacticalRankWithPlan(battler, foe, info, mask, slot, single, NULL);
++}
++
++static bool32 SGTacticalSelectDouble(enum BattlerId battler, const struct ChooseMoveStruct *info,
++                                     u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target)
++{
++    u32 bestScore = 0;
++    u8 bestSlot = MAX_MON_MOVES, bestTarget = 4;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe) || IsOnPlayerSide(foe))
++            continue;
++        u8 candidate = MAX_MON_MOVES;
++        u32 score = SGTacticalRankWithPlan(battler, foe, info, mask, &candidate, FALSE, prior);
++        if (candidate < MAX_MON_MOVES && score > bestScore)
++        {
++            bestScore = score;
++            bestSlot = candidate;
++            bestTarget = foe;
++        }
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            if ((mask & (1u << i)) || !info->currentPp[i]) continue;
++            u8 supportTarget = 4;
++            score = SGTacticalSupport(battler, foe, info->moves[i], info, mask, prior, &supportTarget);
++            if (score > bestScore && supportTarget < 4 && IsBattlerAlive(supportTarget)
++                && IsOnPlayerSide(supportTarget))
++            {
++                bestScore = score;
++                bestSlot = i;
++                bestTarget = supportTarget;
++            }
++        }
++    }
++    if (bestSlot >= MAX_MON_MOVES || bestTarget >= 4 || !IsBattlerAlive(bestTarget))
++        return FALSE;
++    *slot = bestSlot;
++    *target = bestTarget;
++    return TRUE;
++}
++
+ /* Only the original player ChooseMove handler consumes this receipt. The
+  * existing engine still validates the returned slot and target, spends PP,
+  * executes the move, and owns all retry/selection-script behavior. */
+@@ -3133,11 +3356,31 @@
+ }
+ 
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-/* Apply the same read-only policy to each legal opposing battler. */
+-static u32 SGDoubleScoreTarget(enum BattlerId battler, enum BattlerId foe,
+-                               const struct ChooseMoveStruct *info, u8 mask, u8 *slot)
++/* A partner selection is usable only within the same native receipt scope.
++ * Cancellation/manual fallback clears the existing notice witness. */
++static bool32 SGDoubleTacticalPlan(enum BattlerId battler, const struct SGDoubleReceipt *r,
++                                   struct SGTacticalPlan *plan)
+ {
+-    return SGTacticalRank(battler, foe, info, mask, slot, FALSE);
++#if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED
++    enum BattlerId partner = battler ^ 2;
++    if (sSGDoubleNotice.resources != r->resources || sSGDoubleNotice.turn != r->turn
++        || memcmp(sSGDoubleNotice.party, r->party, sizeof(r->party)) != 0
++        || !(sSGDoubleNotice.selected & (1u << partner))
++        || sSGDoubleNotice.planLiveMask[partner / 2] != r->liveMask || !IsBattlerAlive(partner)) return FALSE;
++    enum Move move = sSGDoubleNotice.move[partner / 2];
++    u8 target = sSGDoubleNotice.target[partner / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT || target >= 4 || !IsBattlerAlive(target)) return FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[partner].moves[i] == move && gBattleMons[partner].pp[i])
++        {
++            plan->move = move;
++            plan->target = target;
++            return TRUE;
++        }
++#else
++    (void)battler; (void)r; (void)plan;
++#endif
++    return FALSE;
+ }
+ 
+ bool32 SGReconstructionConsumeDoubleMoveRequest(enum BattlerId battler, u8 *slot, u8 *target)
+@@ -3165,25 +3408,13 @@
+             || info->currentPp[i] != gBattleMons[battler].pp[i]
+             || info->currentPp[i] > info->maxPp[i])
+             goto fallback;
+-    u32 bestScore = 0;
+-    u8 bestSlot = MAX_MON_MOVES, bestTarget = 4;
+-    for (enum BattlerId foe = 1; foe < 4; foe += 2)
+-    {
+-        if (!IsBattlerAlive(foe) || IsOnPlayerSide(foe))
+-            continue;
+-        u8 candidate = MAX_MON_MOVES;
+-        u32 score = SGDoubleScoreTarget(battler, foe, info, r->unusableMask, &candidate);
+-        if (candidate < MAX_MON_MOVES && score > bestScore)
+-        {
+-            bestScore = score;
+-            bestSlot = candidate;
+-            bestTarget = foe;
+-        }
+-    }
+-    if (bestSlot >= MAX_MON_MOVES || bestTarget >= 4 || !IsBattlerAlive(bestTarget))
++    struct SGTacticalPlan plan;
++    const struct SGTacticalPlan *prior = SGDoubleTacticalPlan(battler, r, &plan) ? &plan : NULL;
++    u8 bestSlot, bestTarget;
++    if (!SGTacticalSelectDouble(battler, info, r->unusableMask, prior, &bestSlot, &bestTarget))
+         goto fallback;
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-    SGDoubleNoticeRecord(battler, r);
++    SGDoubleNoticeRecord(battler, r, info->moves[bestSlot], bestTarget);
+     // Consume only selection provenance, not the distinct dialogue witness.
+     memset(r, 0, sizeof(*r));
+     r->phase = SG_RECEIPT_MANUAL;
