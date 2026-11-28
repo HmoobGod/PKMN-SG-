@@ -1,0 +1,411 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2771,6 +2771,308 @@
+ }
+ #endif
+ 
++/* Player-owned tactical policy. This is an estimate, not the native damage
++ * simulator: never call AI_CalcDamage or CanSetNonVolatileStatus here because
++ * they can modify shared battle state. Native move execution stays unchanged. */
++static u32 GetStatValueWithStages(enum BattlerId battler, enum Stat stat);
++
++static u32 SGTacticalStat(enum BattlerId battler, enum Stat stat)
++{
++    if (gBattleMons[battler].statStages[stat] < 0
++        || gBattleMons[battler].statStages[stat] > MAX_STAT_STAGE)
++        return 0;
++    return GetStatValueWithStages(battler, stat);
++}
++
++/* Deliberately conservative: raw abilities/innates include suppressed traits.
++ * This can decline a useful status move, but cannot trigger an ability script. */
++static bool32 SGTacticalTrait(enum BattlerId battler, enum Ability ability)
++{
++    if (gBattleMons[battler].ability == ability
++        || gBattleMons[battler].volatiles.overwrittenAbility == ability)
++        return TRUE;
++    for (u32 i = 0; i < ARRAY_COUNT(gBattleMons[battler].innates); i++)
++        if (gBattleMons[battler].innates[i] == ability)
++            return TRUE;
++    return FALSE;
++}
++
++static bool32 SGTacticalSideTrait(enum BattlerId battler, enum Ability ability)
++{
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && GetBattlerSide(i) == GetBattlerSide(battler)
++            && SGTacticalTrait(i, ability))
++            return TRUE;
++    return FALSE;
++}
++
++static bool32 SGTacticalHeld(enum BattlerId battler, enum HoldEffect effect)
++{
++    for (u32 i = 0; i < ARRAY_COUNT(gBattleMons[battler].items); i++)
++        if (GetItemHoldEffect(gBattleMons[battler].items[i]) == effect)
++            return TRUE;
++    return FALSE;
++}
++
++static bool32 SGTacticalType(const enum Type types[3], enum Type type)
++{
++    return types[0] == type || types[1] == type || types[2] == type;
++}
++
++static uq4_12_t SGTacticalTypeModifier(enum Type type, const enum Type types[3])
++{
++    uq4_12_t modifier = GetTypeModifier(type, types[0]);
++    if (types[1] != types[0])
++        modifier = uq4_12_multiply(modifier, GetTypeModifier(type, types[1]));
++    if (types[2] != TYPE_MYSTERY && types[2] != types[0] && types[2] != types[1])
++        modifier = uq4_12_multiply(modifier, GetTypeModifier(type, types[2]));
++    return modifier;
++}
++
++static u32 SGTacticalAccuracy(enum BattlerId battler, enum BattlerId foe, enum Move move)
++{
++    u32 accuracy = GetMoveAccuracy(move);
++    if (!accuracy) return 100;
++    int acc = gBattleMons[battler].statStages[STAT_ACC];
++    int evasion = gBattleMons[foe].statStages[STAT_EVASION];
++    if (acc < 0 || acc > MAX_STAT_STAGE || evasion < 0 || evasion > MAX_STAT_STAGE) return 0;
++    if (SGTacticalTrait(foe, ABILITY_WONDER_SKIN) && IsBattleMoveStatus(move) && accuracy > 50)
++        accuracy = 50;
++    int stage = acc + DEFAULT_STAT_STAGE - evasion;
++    if (stage < 0) stage = 0;
++    if (stage > MAX_STAT_STAGE) stage = MAX_STAT_STAGE;
++    accuracy = accuracy * gAccuracyStageRatios[stage].dividend / gAccuracyStageRatios[stage].divisor;
++    return accuracy > 100 ? 100 : accuracy;
++}
++
++/* Bounded level/staged-stat approximation, with native type chart and STAB.
++ * Saturate stats for arithmetic safety, preserve the existing move whitelist. */
++static u32 SGTacticalDamage(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3])
++{
++    enum Type type = GetMoveType(move);
++    if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
++        return 0;
++    uq4_12_t modifier = SGTacticalTypeModifier(type, foeTypes);
++    if (modifier == 0)
++        return 0;
++    bool32 physical = GetMoveCategory(move) == DAMAGE_CATEGORY_PHYSICAL;
++    u32 atk = SGTacticalStat(battler, physical ? STAT_ATK : STAT_SPATK);
++    u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
++    u32 level = gBattleMons[battler].level, power = GetMovePower(move);
++    if (!atk || !def || !level || level > 100 || !power || power > 255)
++        return 0;
++    if (atk > 65535) atk = 65535;
++    if (def > 65535) def = 65535;
++    if (physical && (gBattleMons[battler].status1 & STATUS1_BURN)
++        && !SGTacticalTrait(battler, ABILITY_GUTS))
++        atk = (atk + 1) / 2;
++    /* Obvious immunity/absorption cases; native engine remains final authority. */
++    if ((type == TYPE_GROUND && (SGTacticalTrait(foe, ABILITY_LEVITATE) || SGTacticalTrait(foe, ABILITY_EARTH_EATER)))
++        || (type == TYPE_ELECTRIC && (SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) || SGTacticalTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)))
++        || (type == TYPE_FIRE && SGTacticalTrait(foe, ABILITY_FLASH_FIRE))
++        || (type == TYPE_WATER && (SGTacticalTrait(foe, ABILITY_WATER_ABSORB) || SGTacticalTrait(foe, ABILITY_STORM_DRAIN) || SGTacticalTrait(foe, ABILITY_DRY_SKIN)))
++        || (type == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
++        || (modifier <= GetTypeModifier(TYPE_NORMAL, TYPE_NORMAL) && SGTacticalTrait(foe, ABILITY_WONDER_GUARD)))
++        return 0;
++    u32 damage = ((2 * level / 5 + 2) * power * atk / def) / 50 + 2;
++    /* Cap before fixed-point multiplication; extreme estimates already KO. */
++    if (damage > 65535) damage = 65535;
++    damage = uq4_12_multiply_by_int_half_up(modifier, damage);
++    if (SGTacticalType(ownTypes, type)) damage = damage * 3 / 2;
++    if (gSideStatuses[GetBattlerSide(foe)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
++        damage = damage / 2; /* conservative for doubles */
++    return damage ? damage : 1;
++}
++
++static u32 SGTacticalDamageScore(u32 damage, u32 hp, u32 accuracy)
++{
++    if (!damage || !hp) return 0;
++    if (damage * 85 / 100 >= hp)
++        return 200 * accuracy; /* conservative roll estimate, not a guarantee */
++    u32 percent = damage * 100 / hp;
++    if (percent > 100) percent = 100;
++    return (percent ? percent : 1) * accuracy;
++}
++
++static bool32 SGTacticalStatusBlocked(enum BattlerId foe, enum Move move, const enum Type types[3])
++{
++    if (gBattleMons[foe].volatiles.substitute
++        || SGTacticalTrait(foe, ABILITY_MAGIC_BOUNCE)
++        || SGTacticalTrait(foe, ABILITY_GOOD_AS_GOLD)
++        || (GetMoveType(move) == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
++        || (IsSoundMove(move) && SGTacticalTrait(foe, ABILITY_SOUNDPROOF))
++        || (IsPowderMove(move) && (SGTacticalType(types, TYPE_GRASS)
++            || SGTacticalTrait(foe, ABILITY_OVERCOAT) || SGTacticalHeld(foe, HOLD_EFFECT_SAFETY_GOGGLES))))
++        return TRUE;
++    return FALSE;
++}
++
++static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                             const enum Type types[3], u32 bestDamage)
++{
++    /* Only selected-opponent moves, and only when there is a viable attack
++     * to follow. Never loop on a status-only moveset or repeat a failed move. */
++    if (!bestDamage || bestDamage * 3 >= gBattleMons[foe].hp
++        || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
++        || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
++        || SGTacticalStatusBlocked(foe, move, types))
++        return 0;
++    u32 atk = SGTacticalStat(foe, STAT_ATK), spa = SGTacticalStat(foe, STAT_SPATK);
++    u32 speed = SGTacticalStat(battler, STAT_SPEED), foeSpeed = SGTacticalStat(foe, STAT_SPEED);
++    bool32 speedFlip = speed && foeSpeed >= speed && foeSpeed / 2 < speed;
++    if (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++    {
++        enum BattlerId partner = battler ^ 2;
++        if (IsBattlerAlive(partner))
++        {
++            u32 partnerSpeed = SGTacticalStat(partner, STAT_SPEED);
++            if (partnerSpeed && foeSpeed >= partnerSpeed && foeSpeed / 2 < partnerSpeed)
++                speedFlip = TRUE;
++        }
++    }
++    if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM) speedFlip = FALSE;
++    u32 value = 0;
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    if (effect == EFFECT_NON_VOLATILE_STATUS)
++    {
++        if (gBattleMons[foe].status1 || (gFieldStatuses & STATUS_FIELD_MISTY_TERRAIN)
++            || (gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_SAFEGUARD)
++            || SGTacticalTrait(foe, ABILITY_COMATOSE) || SGTacticalTrait(foe, ABILITY_HAUNTED)
++            || SGTacticalTrait(foe, ABILITY_PURIFYING_SALT) || SGTacticalTrait(foe, ABILITY_LEAF_GUARD)
++            || SGTacticalTrait(foe, ABILITY_SHIELDS_DOWN) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
++            || SGTacticalHeld(foe, HOLD_EFFECT_CURE_STATUS))
++            return 0;
++        switch (move)
++        {
++        case MOVE_SPORE: case MOVE_SLEEP_POWDER: case MOVE_HYPNOSIS: case MOVE_SING: case MOVE_LOVELY_KISS:
++            if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_SLEEP
++                || (gFieldStatuses & STATUS_FIELD_ELECTRIC_TERRAIN) || IsSleepClauseActiveForSide(GetBattlerSide(foe))
++                || SGTacticalTrait(foe, ABILITY_INSOMNIA) || SGTacticalTrait(foe, ABILITY_VITAL_SPIRIT)
++                || SGTacticalSideTrait(foe, ABILITY_SWEET_VEIL) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_SLP)) return 0;
++            for (u32 i = 0; i < gBattlersCount; i++)
++                if (IsBattlerAlive(i) && gBattleMons[i].volatiles.uproarTurns) return 0;
++            value = 65;
++            break;
++        case MOVE_THUNDER_WAVE: case MOVE_GLARE: case MOVE_STUN_SPORE:
++            if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_PARALYSIS
++                || SGTacticalType(types, TYPE_ELECTRIC) || SGTacticalTrait(foe, ABILITY_LIMBER)
++                || SGTacticalTrait(foe, ABILITY_QUICK_FEET) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_PAR)) return 0;
++            if (move == MOVE_THUNDER_WAVE && (SGTacticalType(types, TYPE_GROUND)
++                || SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_VOLT_ABSORB)
++                || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))) return 0;
++            value = speedFlip ? 58 : 24;
++            break;
++        case MOVE_WILL_O_WISP:
++            if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_BURN || SGTacticalType(types, TYPE_FIRE)
++                || SGTacticalTrait(foe, ABILITY_WATER_VEIL) || SGTacticalTrait(foe, ABILITY_WATER_BUBBLE)
++                || SGTacticalTrait(foe, ABILITY_THERMAL_EXCHANGE) || SGTacticalTrait(foe, ABILITY_PERMAFROST)
++                || SGTacticalTrait(foe, ABILITY_FLASH_FIRE) || SGTacticalTrait(foe, ABILITY_GUTS)
++                || SGTacticalTrait(foe, ABILITY_FLARE_BOOST) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_BRN)) return 0;
++            value = atk > spa ? 58 : 18;
++            break;
++        case MOVE_TOXIC: case MOVE_POISON_POWDER:
++            if ((GetMoveNonVolatileStatus(move) != MOVE_EFFECT_TOXIC && GetMoveNonVolatileStatus(move) != MOVE_EFFECT_POISON)
++                || SGTacticalType(types, TYPE_POISON) || SGTacticalType(types, TYPE_STEEL)
++                || SGTacticalTrait(foe, ABILITY_IMMUNITY) || SGTacticalTrait(foe, ABILITY_VALKYRIE)
++                || SGTacticalTrait(foe, ABILITY_POISON_HEAL) || SGTacticalTrait(foe, ABILITY_MAGIC_GUARD)
++                || SGTacticalTrait(foe, ABILITY_GUTS) || SGTacticalTrait(foe, ABILITY_TOXIC_BOOST)
++                || SGTacticalSideTrait(foe, ABILITY_PASTEL_VEIL) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_PSN)) return 0;
++            value = move == MOVE_TOXIC ? 45 : 22;
++            break;
++        default: return 0;
++        }
++    }
++    else if (move == MOVE_CONFUSE_RAY && effect == EFFECT_CONFUSE)
++    {
++        if (gBattleMons[foe].volatiles.confusionTurns || SGTacticalTrait(foe, ABILITY_OWN_TEMPO)
++            || (gFieldStatuses & STATUS_FIELD_MISTY_TERRAIN) || (gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_SAFEGUARD)
++            || SGTacticalHeld(foe, HOLD_EFFECT_CURE_CONFUSION) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_STATUS)) return 0;
++        value = 24;
++    }
++    else
++    {
++        enum Stat stat;
++        if ((gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_MIST)
++            || SGTacticalTrait(foe, ABILITY_CLEAR_BODY) || SGTacticalTrait(foe, ABILITY_WHITE_SMOKE)
++            || SGTacticalTrait(foe, ABILITY_FULL_METAL_BODY) || SGTacticalTrait(foe, ABILITY_MIRROR_ARMOR)
++            || SGTacticalTrait(foe, ABILITY_CONTRARY) || SGTacticalTrait(foe, ABILITY_DEFIANT)
++            || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
++            || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return 0;
++        if (move == MOVE_CHARM && effect == EFFECT_ATTACK_DOWN_2 && atk > spa && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))
++            { stat = STAT_ATK; value = 50; }
++        else if (move == MOVE_EERIE_IMPULSE && effect == EFFECT_SPECIAL_ATTACK_DOWN_2 && spa > atk
++            && !SGTacticalType(types, TYPE_GROUND) && !SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD)
++            && !SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) && !SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))
++            { stat = STAT_SPATK; value = 50; }
++        else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && speedFlip)
++            { stat = STAT_SPEED; value = 54; }
++        else if (move == MOVE_SCREECH && effect == EFFECT_DEFENSE_DOWN_2
++            && SGTacticalStat(battler, STAT_ATK) > SGTacticalStat(battler, STAT_SPATK) && !SGTacticalTrait(foe, ABILITY_BIG_PECKS))
++            { stat = STAT_DEF; value = 42; }
++        else if (move == MOVE_FAKE_TEARS && effect == EFFECT_SPECIAL_DEFENSE_DOWN_2
++            && SGTacticalStat(battler, STAT_SPATK) > SGTacticalStat(battler, STAT_ATK))
++            { stat = STAT_SPDEF; value = 42; }
++        else return 0;
++        if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
++    }
++    return value * SGTacticalAccuracy(battler, foe, move);
++}
++
++static bool32 SGTacticalFakeOut(enum BattlerId battler, enum BattlerId foe, enum Move move)
++{
++    if (move != MOVE_FAKE_OUT || GetMoveEffect(move) != EFFECT_FIRST_TURN_ONLY
++        || !gBattleStruct->battlerState[battler].isFirstTurn
++        || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
++        || (gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)
++        || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY)
++        || SGTacticalSideTrait(foe, ABILITY_DAZZLING)
++        || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL)) return FALSE;
++    return TRUE;
++}
++
++static u32 SGTacticalRank(enum BattlerId battler, enum BattlerId foe,
++                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single)
++{
++    u32 bestScore = 0, bestDamage = 0;
++    enum Type foeTypes[3];
++    GetBattlerTypes(foe, FALSE, foeTypes);
++    for (u32 i = 0; i < ARRAY_COUNT(foeTypes); i++)
++        if (foeTypes[i] >= TYPE_STELLAR || foeTypes[i] == TYPE_NONE)
++            return 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move move = info->moves[i];
++        if ((mask & (1u << i)) || move == MOVE_NONE || move >= MOVES_COUNT || !info->currentPp[i]
++            || IsBattleMoveStatus(move)) continue;
++        bool32 fakeOut = SGTacticalFakeOut(battler, foe, move);
++        if (GetMoveEffect(move) != EFFECT_HIT && !fakeOut) continue;
++        bool32 targetAllowed = GetBattlerMoveTargetType(battler, move) == TARGET_SELECTED;
++#if SG_RECONSTRUCTION_SINGLE_SPREAD_ENABLED
++        if (single) targetAllowed = SGReconstructionSingleMoveTargetAllowed(battler, move);
++#else
++        (void)single;
++#endif
++        if (!targetAllowed) continue;
++        u32 damage = SGTacticalDamage(battler, foe, move, info->monTypes, foeTypes);
++        if (!fakeOut && damage > bestDamage) bestDamage = damage;
++        u32 score = SGTacticalDamageScore(damage, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
++        if (fakeOut && damage && score < 10000 && !gBattleMons[foe].volatiles.substitute
++            && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
++            && !SGTacticalTrait(battler, ABILITY_SHEER_FORCE) && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK))
++            score += 1800; /* useful turn denial, below reliable KO */
++        if (score > bestScore) { bestScore = score; *slot = i; }
++    }
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move move = info->moves[i];
++        if ((mask & (1u << i)) || move == MOVE_NONE || move >= MOVES_COUNT || !info->currentPp[i]) continue;
++        u32 score = SGTacticalControl(battler, foe, move, foeTypes, bestDamage);
++        if (score > bestScore) { bestScore = score; *slot = i; }
++    }
++    return bestScore;
++}
++
+ /* Only the original player ChooseMove handler consumes this receipt. The
+  * existing engine still validates the returned slot and target, spends PP,
+  * executes the move, and owns all retry/selection-script behavior. */
+@@ -2807,47 +3109,8 @@
+             || info->currentPp[i] > info->maxPp[i])
+             goto fallback;
+ 
+-    /* Initial bounded policy: plain direct damaging moves only. Use native
+-     * move metadata and type chart; this is not a damage/ability simulator. */
+-    enum Type foeTypes[3];
+-    GetBattlerTypes(1, FALSE, foeTypes);
+-    for (u32 i = 0; i < ARRAY_COUNT(foeTypes); i++)
+-        if (foeTypes[i] >= TYPE_STELLAR || foeTypes[i] == TYPE_NONE)
+-            goto fallback;
+-    for (u32 i = 0; i < MAX_MON_MOVES; i++)
+-    {
+-        enum Move move = info->moves[i];
+-        if ((sSGReconstructionReceipt.unusableMask & (1u << i))
+-            || move == MOVE_NONE || move >= MOVES_COUNT || info->currentPp[i] == 0
+-            || GetMoveEffect(move) != EFFECT_HIT || IsBattleMoveStatus(move)
+-#if SG_RECONSTRUCTION_SINGLE_SPREAD_ENABLED
+-            || !SGReconstructionSingleMoveTargetAllowed(battler, move)
+-#else
+-            || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+-#endif
+-            || GetMovePower(move) == 0)
+-            continue;
+-        enum Type type = GetMoveType(move);
+-        if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+-            continue;
+-        uq4_12_t modifier = GetTypeModifier(type, foeTypes[0]);
+-        if (foeTypes[1] != foeTypes[0])
+-            modifier = uq4_12_multiply(modifier, GetTypeModifier(type, foeTypes[1]));
+-        if (foeTypes[2] != TYPE_MYSTERY && foeTypes[2] != foeTypes[0] && foeTypes[2] != foeTypes[1])
+-            modifier = uq4_12_multiply(modifier, GetTypeModifier(type, foeTypes[2]));
+-        if (modifier == 0)
+-            continue;
+-        u32 accuracy = GetMoveAccuracy(move);
+-        u32 score = GetMovePower(move) * (accuracy == 0 ? 100 : accuracy);
+-        score = uq4_12_multiply_by_int_half_up(modifier, score);
+-        if (type == info->monTypes[0] || type == info->monTypes[1] || type == info->monTypes[2])
+-            score = score * 3 / 2;
+-        if (score > bestScore)
+-        {
+-            bestScore = score;
+-            bestSlot = i;
+-        }
+-    }
++    bestScore = SGTacticalRank(battler, 1, info, sSGReconstructionReceipt.unusableMask, &bestSlot, TRUE);
++    if (!bestScore) goto fallback;
+     if (bestSlot >= MAX_MON_MOVES)
+         goto fallback;
+ 
+@@ -2870,47 +3133,11 @@
+ }
+ 
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-/* Same conservative single-target ranking as Patch18, applied to each live foe. */
++/* Apply the same read-only policy to each legal opposing battler. */
+ static u32 SGDoubleScoreTarget(enum BattlerId battler, enum BattlerId foe,
+                                const struct ChooseMoveStruct *info, u8 mask, u8 *slot)
+ {
+-    u32 bestScore = 0;
+-    enum Type foeTypes[3];
+-    GetBattlerTypes(foe, FALSE, foeTypes);
+-    for (u32 i = 0; i < ARRAY_COUNT(foeTypes); i++)
+-        if (foeTypes[i] >= TYPE_STELLAR || foeTypes[i] == TYPE_NONE)
+-            return 0;
+-    for (u32 i = 0; i < MAX_MON_MOVES; i++)
+-    {
+-        enum Move move = info->moves[i];
+-        if ((mask & (1u << i))
+-            || move == MOVE_NONE || move >= MOVES_COUNT || info->currentPp[i] == 0
+-            || GetMoveEffect(move) != EFFECT_HIT || IsBattleMoveStatus(move)
+-            || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+-            || GetMovePower(move) == 0)
+-            continue;
+-        enum Type type = GetMoveType(move);
+-        if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+-            continue;
+-        uq4_12_t modifier = GetTypeModifier(type, foeTypes[0]);
+-        if (foeTypes[1] != foeTypes[0])
+-            modifier = uq4_12_multiply(modifier, GetTypeModifier(type, foeTypes[1]));
+-        if (foeTypes[2] != TYPE_MYSTERY && foeTypes[2] != foeTypes[0] && foeTypes[2] != foeTypes[1])
+-            modifier = uq4_12_multiply(modifier, GetTypeModifier(type, foeTypes[2]));
+-        if (modifier == 0)
+-            continue;
+-        u32 accuracy = GetMoveAccuracy(move);
+-        u32 score = GetMovePower(move) * (accuracy == 0 ? 100 : accuracy);
+-        score = uq4_12_multiply_by_int_half_up(modifier, score);
+-        if (type == info->monTypes[0] || type == info->monTypes[1] || type == info->monTypes[2])
+-            score = score * 3 / 2;
+-        if (score > bestScore)
+-        {
+-            bestScore = score;
+-            *slot = i;
+-        }
+-    }
+-    return bestScore;
++    return SGTacticalRank(battler, foe, info, mask, slot, FALSE);
+ }
+ 
+ bool32 SGReconstructionConsumeDoubleMoveRequest(enum BattlerId battler, u8 *slot, u8 *target)
