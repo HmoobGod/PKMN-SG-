@@ -1,0 +1,109 @@
+--- a/pc/pc_live31.h
++++ b/pc/pc_live31.h
+@@ -5,6 +5,7 @@
+ #include "pc_return_data31.h"
+ #include "pc_boot31.h"
+ #include "pc_motion31.h"
++#include "pc_reload31.h"
+ #define PC_LIVE_LIMIT 30000u
+ #define PC_RETURN_HOLD 257u
+ #define PC_RETURN_WILD 258u
+@@ -124,8 +125,8 @@
+ static bool pc_live_post(const PCSnapshot*a,const PCSnapshot*b){
+  if(memcmp(a->boxes,b->boxes,sizeof a->boxes))return false;
+  for(unsigned i=0;i<6;i++){const unsigned char*x=a->party+96*i,*y=b->party+96*i;unsigned before=u32(x+36)&0xffffff,after=u32(y+36)&0xffffff;
+-  if(memcmp(x,y,8)||(u16(x+32)&2047)!=(u16(y+32)&2047)||x[80]!=y[80]||u32(y+76)||u16(y+82)!=u16(y+84))return false;
+-  for(unsigned j=0;j<4;j++)if((u16(x+44+2*j)&2047)!=(u16(y+44+2*j)&2047))return false;
++  if(memcmp(x,y,8)||(u16(x+32)&2047)!=(u16(y+32)&2047)||x[80]!=y[80]||u32(y+76)||u16(y+82)!=u16(y+84)||u16(x+84)!=u16(y+84))return false;
++  for(unsigned j=0;j<4;j++)if((u16(x+44+2*j)&2047)!=(u16(y+44+2*j)&2047)||(y[52+j]&127)<(x[52+j]&127))return false;
+   if(i==0||i==5){if(after<=before)return false;}else if(after!=before)return false;
+  }
+  return true;
+@@ -138,9 +139,14 @@
+  pc_transition_log(anchor==1?"outbound-source":anchor==2?"outbound-destination":"outbound-reject",&s,n->index,n->pending,n->nx,n->ny);
+  PCSnapshot entry;if(!anchor||p->lease.owner||p->lease.hold||!pc_live_snapshot(&entry)||memcmp(initial,&entry,sizeof entry))return false;
+  int ex=s.x,ey=s.y;gate=(Gate){.phase=ENCOUNTER,.ex=ex,.ey=ey};printf("PC_OUTBOUND_WILD %lu %d %d\n",frame,ex,ey);
++ PCReload reload={0};
+  for(unsigned i=0;i<6000;i++){
+-  s=sample();if(gate.phase==WILD_RETURN&&gate.stable>=30){PCSnapshot now;if(!pc_live_snapshot(&now)||memcmp(initial,&now,sizeof now)||!resume_wild(&gate,&s)||!pc_outbound_resume(n,anchor))return false;printf("PC_OUTBOUND_RETURN %lu anchor%u index%u pending%u\n",frame,anchor,n->index,n->pending);return true;}
+-  if(gate.phase==HOLD||gate.phase==DONE||gate.phase==SAVE_READY||gate.phase==TRAINER_RETURN||!pc_save_scope()||!pc_neutral()||s.trainerflag||s.choice||s.menu||s.savecb||s.starttask||s.counter!=103)return false;
++  s=sample();
++  if(gate.phase==WILD_RETURN){
++   bool ok=pc_reload_guard(&reload,&s,ex,ey,gate.kind==WILD&&gate.seen_in&&gate.seen_end);
++   pc_reload_log(ok?"outbound":"outbound-reject",&reload,&s);if(!ok)return false;
++   if(reload.stable>=30&&gate.stable>=30){PCSnapshot now;if(!pc_clean_field(&s)||!pc_live_snapshot(&now)||memcmp(initial,&now,sizeof now)||!resume_wild(&gate,&s)||!pc_outbound_resume(n,anchor))return false;printf("PC_OUTBOUND_RETURN %lu anchor%u index%u pending%u\n",frame,anchor,n->index,n->pending);return true;}
++  }else if(gate.phase==HOLD||gate.phase==DONE||gate.phase==SAVE_READY||gate.phase==TRAINER_RETURN||!pc_save_scope()||!pc_neutral()||s.trainerflag||s.choice||s.menu||s.savecb||s.starttask||s.counter!=103){pc_reload_log("outbound-nonreturn-reject",&reload,&s);return false;}
+   if(gate.phase==ENCOUNTER){
+    if(!gate.kind){if(!pc_wild_transition(&s)||s.x!=ex||s.y!=ey){pc_transition_log("outbound-init-reject",&s,n->index,n->pending,n->nx,n->ny);return false;}}
+    else if(gate.kind!=WILD||(s.in&&(s.flags!=WILD||s.saved!=WILD_END)))return false;
+@@ -195,13 +201,13 @@
+  printf("PC_WILD_VICTORY %lu\n",frame);
+  /* All awards witnessed; no further battle input. Keep exact outcome and
+   * native return callback. Refuse unexpected menus, choices and encounters. */
+- unsigned stable=0;
+- for(unsigned i=0;i<900&&stable<30;i++){
+-  s=sample();if(!pc_live_victory(&s,&c)||!pc_save_scope()||!pc_neutral()||s.choice||s.menu||s.savecb||s.starttask||(s.cb!=BATTLE_MAIN&&s.cb!=WILD_END&&s.cb!=FIELD&&s.cb!=PC_LOAD_MAP&&s.cb!=PC_LOAD_MAP2))pc_live_stop("wild return guard");
+-  if(pc_clean_field(&s)&&s.x==48&&s.y==14){stable++;printf("PS %lu %u %u %d %d %u %u\n",frame,s.mapg,s.mapn,s.x,s.y,s.counter,stable);}else stable=0;
+-  if(stable<30){if(!pc_live_frame(&p->lease,0))pc_live_stop("wild return frame");trace();trace_single();}
+- }
+- if(stable!=30||!pc_live_snapshot(post)||!pc_live_post(pre,post))pc_live_stop("wild post snapshot");
++ PCReload reload={0};
++ for(unsigned i=0;i<PC_RELOAD_BUDGET&&reload.stable<30;i++){
++  s=sample();bool ok=pc_reload_guard(&reload,&s,48,14,pc_live_pairs(&c));pc_reload_log(ok?"return":"return-reject",&reload,&s);if(!ok)pc_live_stop("wild return guard");
++  if(reload.stable)printf("PS %lu %u %u %d %d %u %u\n",frame,s.mapg,s.mapn,s.x,s.y,s.counter,reload.stable);
++  if(reload.stable<30){if(!pc_live_frame(&p->lease,0))pc_live_stop("wild return frame");trace();trace_single();}
++ }
++ if(reload.stable!=30||!pc_clean_field(&s)||!pc_live_snapshot(post)||!pc_live_post(pre,post))pc_live_stop("wild post snapshot");
+  pc_live_capture("pc-post-party.bin","pc-post-boxes.bin",post);printf("PC_LIVE_READY %lu pairs4 stable30\n",frame);snap();fflush(stdout);_exit(0);
+ }
+ #endif
+--- /dev/null
++++ b/pc/pc_reload31.h
+@@ -0,0 +1,47 @@
++#ifndef PC_RELOAD31_H
++#define PC_RELOAD31_H
++/* Exact linked local field return, after a previously witnessed native wild win.
++ * Scope exceptions are restricted to the relocating save blocks, never inputs,
++ * ownership, party count, counters, battle admission or terminal receipts. */
++#define PC_RETURN_TO_FIELD 0x081cd11du
++#define PC_RETURN_LOCAL 0x081cab89u
++#define PC_RELOAD_BUDGET 180u
++#define PC_RELOAD_SCOPE_BUDGET 16u
++#define PC_SB1_BASE 0x02016720u
++#define PC_SB2_BASE 0x0201a3f4u
++#define PC_RELOC_MAX 124u
++/* bit 0/1 pointer extent; 2 cap; 3 speed; 4 share; 5 story; 6 counter; 7 count */
++static unsigned pc_scope_failures(void){
++ uint32_t a=r32(0x030040c4),b=r32(0x030040c0);unsigned m=0;
++ if(!guest(a,0x3300))m|=1;else{if(pc_livecap(a)!=58)m|=4;if(!(r8(a+0x1898+0x296/8)&(1u<<(0x296%8))))m|=16;if(r16(a+0x139c+2*0x5b))m|=32;}
++ if(!guest(b,24))m|=2;else if(((r8(b+23)>>1)&7)!=2)m|=8;
++ if(r32(0x03005af4)!=103)m|=64;if(r8(0x02038ea9)!=6)m|=128;return m;
++}
++static bool pc_reloc_ptr(uint32_t a,uint32_t base){return a>=base&&a-base<=PC_RELOC_MAX&&!(a&3);}
++static bool pc_reloc_ptrs(void){return pc_reloc_ptr(r32(0x030040c4),PC_SB1_BASE)&&pc_reloc_ptr(r32(0x030040c0),PC_SB2_BASE)&&pc_reloc_ptr(r32(PC_STORAGE_SAVE_PTR),PC_STORAGE_SAVE_BASE);}
++typedef struct {unsigned stage,age,scope_gap,stable;bool hold;} PCReload;
++static bool pc_reload_reject(PCReload*r){r->hold=true;return false;}
++static bool pc_reload_guard(PCReload*r,const Sample*s,int ex,int ey,bool won){
++ unsigned fail=pc_scope_failures();bool scope=pc_save_scope();unsigned next=0;
++ if(r->hold||!won||++r->age>PC_RELOAD_BUDGET||!pc_neutral()||s->keys||s->counter!=103||s->party!=6||s->trainerflag||s->trainer||s->choice||s->menu||s->savecb||s->starttask||s->transition||s->outcome!=1||s->flags!=WILD||s->saved!=WILD_END)return pc_reload_reject(r);
++ if(s->cb==BATTLE_MAIN&&s->in&&s->cb1==0x0808d2d1u)next=1;
++ else if(!s->in&&s->cb1==FIELD1){if(s->cb==WILD_END)next=2;else if(s->cb==PC_RETURN_TO_FIELD)next=3;else if(s->cb==PC_RETURN_LOCAL)next=4;else if(s->cb==FIELD)next=5;}
++ if(!next||(!r->stage&&next>2)||(r->stage&&(next<r->stage||next>r->stage+1)))return pc_reload_reject(r);
++ bool anchor=s->mapg==0&&s->mapn==26&&s->x==ex&&s->y==ey;
++ bool blank=s->mapg==0&&s->mapn==0&&s->x==0&&s->y==0;
++ if(next==4){
++  if(!s->locked||!s->valid||s->ox!=ex||s->oy!=ey||(!anchor&&!blank)||s->boxvisible||s->activeprinters||s->scriptstatus!=2)return pc_reload_reject(r);
++  if(!scope||blank){if((fail&0xc3u)||!pc_reloc_ptrs()||++r->scope_gap>PC_RELOAD_SCOPE_BUDGET)return pc_reload_reject(r);}else r->scope_gap=0;
++ }else{
++  if(!scope||!anchor||!s->valid||s->ox!=ex||s->oy!=ey)return pc_reload_reject(r);
++  if(next>=2&&(s->boxvisible||s->activeprinters||s->scriptstatus!=2))return pc_reload_reject(r);
++  r->scope_gap=0;
++ }
++ r->stage=next;
++ if(next==5&&pc_clean_field(s)){if(r->stable<30)r->stable++;}else r->stable=0;
++ return true;
++}
++static void pc_reload_log(const char*tag,const PCReload*r,const Sample*s){
++ printf("PC_RELOAD %lu %s stage%u age%u gap%u stable%u mask%02x sb%08x s2%08x storage%08x xy%d,%d obj%d,%d map%u,%u cb%08x/%08x saved%08x in%u outcome%u neutral%u\n",frame,tag,r->stage,r->age,r->scope_gap,r->stable,pc_scope_failures(),r32(0x030040c4),r32(0x030040c0),r32(PC_STORAGE_SAVE_PTR),s->x,s->y,s->ox,s->oy,s->mapg,s->mapn,s->cb,s->cb1,s->saved,s->in,s->outcome,pc_neutral());
++}
++#endif
