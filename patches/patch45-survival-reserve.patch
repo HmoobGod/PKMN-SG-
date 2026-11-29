@@ -1,0 +1,72 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2930,8 +2930,9 @@
+     if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4) return UQ_4_12(1.0);
+     enum MoveTarget kind = GetBattlerMoveTargetType(actor, move);
+     if (kind != TARGET_BOTH && kind != TARGET_FOES_AND_ALLY) return UQ_4_12(1.0);
+-    u32 count = !(gAbsentBattlerFlags & (1u << foe)) + !(gAbsentBattlerFlags & (1u << (foe ^ 2)));
+-    if (kind == TARGET_FOES_AND_ALLY) count += !(gAbsentBattlerFlags & (1u << (actor ^ 2)));
++    // Native attack cancellation counts living, present targets, not slots.
++    u32 count = IsBattlerAlive(foe) + IsBattlerAlive(foe ^ 2);
++    if (kind == TARGET_FOES_AND_ALLY) count += IsBattlerAlive(actor ^ 2);
+     if (count == 2) return B_MULTIPLE_TARGETS_DMG >= GEN_4 ? UQ_4_12(0.75) : UQ_4_12(0.5);
+     if (count >= 3 && B_MULTIPLE_TARGETS_DMG >= GEN_4) return UQ_4_12(0.75);
+     return UQ_4_12(1.0);
+@@ -4087,6 +4088,20 @@
+     return 0;
+ }
+ 
++/* Read-only equivalent of GetBattleMoveTarget's TARGET_BOTH branch.
++ * Do not call the native helper: it writes moveTarget. Only exact Rock Slide
++ * is admitted, with the live native anchor and no ally/field expansion. */
++static bool32 SGTacticalRockSlideAnchor(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || move != MOVE_ROCK_SLIDE || GetMoveTarget(move) != TARGET_BOTH
++        || GetBattlerMoveTargetType(actor, move) != TARGET_BOTH || MoveMakesContact(move)
++        || !IsBattlerAlive(foe) || IsOnPlayerSide(foe)) return FALSE;
++    enum BattlerId anchor = GetOpposingSideBattler(actor);
++    if (!IsBattlerAlive(anchor)) anchor ^= 2;
++    return foe == anchor;
++}
++
+ static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
+ {
+@@ -4118,11 +4133,7 @@
+ #else
+         (void)single;
+ #endif
+-        bool32 spread = !single && (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) && gBattlersCount == 4
+-            && move == MOVE_ROCK_SLIDE && GetMoveTarget(move) == TARGET_BOTH
+-            && GetBattlerMoveTargetType(battler, move) == TARGET_BOTH && !MoveMakesContact(move)
+-            && foe == GetOpposingSideBattler(battler) && IsBattlerAlive(foe) && IsBattlerAlive(foe ^ 2)
+-            && !(gAbsentBattlerFlags & ((1u << foe) | (1u << (foe ^ 2))));
++        bool32 spread = !single && SGTacticalRockSlideAnchor(battler, foe, move);
+         if (!targetAllowed && !spread) continue;
+         struct SGTacticalRange range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
+         u32 damage = range.high;
+@@ -4132,7 +4143,7 @@
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+             && !SGTacticalTrait(battler, ABILITY_SHEER_FORCE) && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK))
+             score += 1800; /* useful turn denial, below reliable KO */
+-        if (spread)
++        if (spread && IsBattlerAlive(foe ^ 2))
+         {
+             enum BattlerId other = foe ^ 2;
+             enum Type types[3];
+@@ -4151,8 +4162,13 @@
+         }
+         score = SGTacticalSurvivalScore(score, danger);
+         if (!spread) score = SGTacticalCoordinate(battler, foe, move, score, plan);
++        else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
++        // Pending and self-hit pressure are not removed by choosing a KO.
++        // If contact/recoil consumes the remaining reserve, prefer a safe move.
++        u32 reserve = SGTacticalResidualCost(battler) + SGTacticalPendingDamage(battler)
++            + SGTacticalConfusionPressure(battler);
+         score = SGTacticalCostScore(score, gBattleMons[battler].hp,
+-            SGTacticalRetaliationCost(battler, foe, move, damage, plan), SGTacticalResidualCost(battler));
++            SGTacticalRetaliationCost(battler, foe, move, damage, plan), reserve);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
