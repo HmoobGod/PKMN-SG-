@@ -1,0 +1,222 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3045,8 +3045,8 @@
+     }
+ }
+ 
+-static struct SGTacticalRange SGTacticalDamageRangePower(enum BattlerId battler, enum BattlerId foe, enum Move move,
+-                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power)
++static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
+ {
+     enum Type type = GetMoveType(move);
+     if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+@@ -3075,6 +3075,7 @@
+             atk = gBattleMons[battler].spAttack * gStatStageRatios[stage][0] / gStatStageRatios[stage][1];
+         }
+     }
++    if (attackOverride) atk = attackOverride;
+     u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
+     u32 level = gBattleMons[battler].level;
+     if (!atk || !def || !level || level > 100 || !power || power > 255)
+@@ -3116,6 +3117,12 @@
+     };
+ }
+ 
++static struct SGTacticalRange SGTacticalDamageRangePower(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power)
++{
++    return SGTacticalDamageRangePowerAttack(battler, foe, move, ownTypes, foeTypes, power, 0);
++}
++
+ static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+@@ -3633,6 +3640,67 @@
+  * at low HP justifies proactive Taunt when another heal could erase our
+  * damage. This is not a claim that the foe will choose recovery. */
+ static bool32 SGTacticalRecoveryEarly(enum BattlerId actor, enum BattlerId foe, enum Move heal, enum Move attack);
++static u32 SGTacticalEarlyPressure(enum BattlerId actor, enum Move move, const enum Type ownTypes[3]);
++
++/* Model a timely one/two-stage offensive debuff using the same base damage
++ * arithmetic, native stage ratios and each foe's worst available hit.
++ * Other damage categories, earlier hits, pending and residual costs stay
++ * intact. This only awards a preference, never a guarantee of survival. */
++static bool32 SGTacticalDebuffRescue(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    bool32 physical = effect == EFFECT_ATTACK_DOWN || effect == EFFECT_ATTACK_DOWN_2;
++    if (!physical && effect != EFFECT_SPECIAL_ATTACK_DOWN && effect != EFFECT_SPECIAL_ATTACK_DOWN_2) return FALSE;
++    if (SGTacticalAccuracy(actor, foe, move) != 100 || GetActiveGimmick(foe) != GIMMICK_NONE
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    if (GetMovePriority(move) > 0 && ((gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)
++        || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY) || SGTacticalSideTrait(foe, ABILITY_DAZZLING)
++        || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL))) return FALSE;
++    enum Stat stat = physical ? STAT_ATK : STAT_SPATK;
++    int stage = gBattleMons[foe].statStages[stat];
++    int drop = (effect == EFFECT_ATTACK_DOWN_2 || effect == EFFECT_SPECIAL_ATTACK_DOWN_2) ? 2 : 1;
++    if (stage <= 0 || stage > MAX_STAT_STAGE) return FALSE;
++    int afterStage = stage > drop ? stage - drop : 0;
++    u32 base = physical ? gBattleMons[foe].attack : gBattleMons[foe].spAttack;
++    u32 lowered = base * gStatStageRatios[afterStage][0] / gStatStageRatios[afterStage][1];
++    if (!lowered || lowered >= SGTacticalStat(foe, stat)) return FALSE;
++    enum Type own[3], enemy[3];
++    GetBattlerTypes(actor, FALSE, own);
++    if (SGTacticalEarlyPressure(actor, move, own) >= gBattleMons[actor].hp) return FALSE;
++    GetBattlerTypes(foe, FALSE, enemy);
++    for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
++    {
++        if (!IsBattlerAlive(victim) || SGTacticalTrait(victim, ABILITY_UNAWARE)) continue;
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        u32 worst = t.physical > t.special ? t.physical : t.special, after = 0;
++        if (!worst || pressure >= 65535 || pressure < hp || pressure < worst) continue;
++        /* Do not claim a reduction for a locked charge or an uncertain hit. */
++        if (gBattleMons[foe].volatiles.multipleTurns) continue;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 hit = SGTacticalDamage(foe, victim, m, enemy, types);
++            if ((GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL) == physical
++                && SGTacticalImmediateEffect(m) && !SGTacticalRecoveryEarly(actor, foe, move, m))
++            {
++                hit = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types,
++                    SGTacticalMovePower(foe, victim, m), lowered).high;
++                if (GetMoveEffect(m) == EFFECT_HIT && GetMoveStrikeCount(m) == 2) hit *= 2;
++            }
++            if (hit > after) after = hit;
++        }
++        if (after < worst && pressure - worst + after < hp) return TRUE;
++    }
++    return FALSE;
++}
++
+ static bool32 SGTacticalTauntRecoveryPayoff(enum BattlerId actor, enum BattlerId foe, u32 direct)
+ {
+     enum Move last = gLastMoves[foe];
+@@ -3666,9 +3734,14 @@
+     u32 danger = SGTacticalPartnerDanger(battler, foe);
+     bool32 emergency = danger >= 50 && !(gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
+         && SGTacticalEffectiveSpeed(battler) > SGTacticalEffectiveSpeed(foe);
++    bool32 newDrop = move == MOVE_FEATHER_DANCE || move == MOVE_BABY_DOLL_EYES || move == MOVE_CONFIDE;
++    if (move == MOVE_BABY_DOLL_EYES && ((gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)
++        || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY) || SGTacticalSideTrait(foe, ABILITY_DAZZLING)
++        || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL))) return 0;
+     bool32 mitigation = move == MOVE_SPORE || move == MOVE_SLEEP_POWDER || move == MOVE_HYPNOSIS
+         || move == MOVE_SING || move == MOVE_LOVELY_KISS || move == MOVE_WILL_O_WISP
+-        || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_DISABLE || move == MOVE_ENCORE;
++        || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_DISABLE || move == MOVE_ENCORE
++        || move == MOVE_GRASS_WHISTLE || newDrop;
+     bool32 toxicLong = move == MOVE_TOXIC && SGTacticalToxicLongPayoff(battler, foe, bestDamage);
+     bool32 toxicPayoff = move == MOVE_TOXIC && (toxicLong || SGTacticalToxicPayoff(battler, foe, bestDamage));
+     /* A native-confirmed useful status action may justify Taunt despite a
+@@ -3676,7 +3749,7 @@
+     bool32 tauntRecovery = move == MOVE_TAUNT && SGTacticalTauntRecoveryPayoff(battler, foe, bestDamage);
+     bool32 tauntPayoff = move == MOVE_TAUNT && (tauntRecovery || SGTacticalCommittedBonus(battler, foe, move, 1) > 1);
+     if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)
+-        && !toxicPayoff && !tauntPayoff) return 0;
++        && !toxicPayoff && !tauntPayoff && !newDrop) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+     u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
+     u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
+@@ -3713,7 +3786,7 @@
+             return 0;
+         switch (move)
+         {
+-        case MOVE_SPORE: case MOVE_SLEEP_POWDER: case MOVE_HYPNOSIS: case MOVE_SING: case MOVE_LOVELY_KISS:
++        case MOVE_SPORE: case MOVE_SLEEP_POWDER: case MOVE_HYPNOSIS: case MOVE_SING: case MOVE_LOVELY_KISS: case MOVE_GRASS_WHISTLE:
+             if (GetMoveNonVolatileStatus(move) != MOVE_EFFECT_SLEEP
+                 || (gFieldStatuses & STATUS_FIELD_ELECTRIC_TERRAIN) || IsSleepClauseActiveForSide(GetBattlerSide(foe))
+                 || SGTacticalTrait(foe, ABILITY_INSOMNIA) || SGTacticalTrait(foe, ABILITY_VITAL_SPIRIT)
+@@ -3806,8 +3879,12 @@
+             || SGTacticalTrait(foe, ABILITY_CONTRARY) || SGTacticalTrait(foe, ABILITY_DEFIANT)
+             || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
+             || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return 0;
+-        if (move == MOVE_CHARM && effect == EFFECT_ATTACK_DOWN_2 && atk > spa && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))
+-            { stat = STAT_ATK; value = 64; }
++        if ((((move == MOVE_CHARM || move == MOVE_FEATHER_DANCE) && effect == EFFECT_ATTACK_DOWN_2)
++             || (move == MOVE_BABY_DOLL_EYES && effect == EFFECT_ATTACK_DOWN))
++            && (atk > spa || newDrop) && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))
++            { stat = STAT_ATK; value = atk > spa ? (effect == EFFECT_ATTACK_DOWN_2 ? 64 : 44) : 0; }
++        else if (move == MOVE_CONFIDE && effect == EFFECT_SPECIAL_ATTACK_DOWN)
++            { stat = STAT_SPATK; value = spa > atk ? 44 : 0; }
+         else if (move == MOVE_EERIE_IMPULSE && effect == EFFECT_SPECIAL_ATTACK_DOWN_2 && spa > atk
+             && !SGTacticalType(types, TYPE_GROUND) && !SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD)
+             && !SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) && !SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))
+@@ -3817,11 +3894,16 @@
+         else if (move == MOVE_SCREECH && effect == EFFECT_DEFENSE_DOWN_2
+             && SGTacticalStat(battler, STAT_ATK) > SGTacticalStat(battler, STAT_SPATK) && !SGTacticalTrait(foe, ABILITY_BIG_PECKS))
+             { stat = STAT_DEF; value = 42; }
+-        else if (move == MOVE_FAKE_TEARS && effect == EFFECT_SPECIAL_DEFENSE_DOWN_2
++        else if ((move == MOVE_FAKE_TEARS || move == MOVE_METAL_SOUND) && effect == EFFECT_SPECIAL_DEFENSE_DOWN_2
+             && SGTacticalStat(battler, STAT_SPATK) > SGTacticalStat(battler, STAT_ATK))
+             { stat = STAT_SPDEF; value = 42; }
+         else return 0;
+         if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
++        if (newDrop)
++        {
++            if (SGTacticalDebuffRescue(battler, foe, move)) return 15500;
++            if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
++        }
+     }
+     /* Toxic is slow pressure, not immediate protection. Keep the ordinary
+      * score for it and Taunt rather than pretending they stop direct damage. */
+@@ -3913,7 +3995,8 @@
+     {
+         if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
+     }
+-    if ((move == MOVE_ENCORE || move == MOVE_DISABLE || move == MOVE_TOXIC || move == MOVE_TAUNT)
++    if ((move == MOVE_ENCORE || move == MOVE_DISABLE || move == MOVE_TOXIC || move == MOVE_TAUNT
++         || move == MOVE_BABY_DOLL_EYES || move == MOVE_FEATHER_DANCE || move == MOVE_CONFIDE)
+         && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+         return score / 4;
+     if (!IsBattleMoveStatus(move))
+@@ -3996,7 +4079,7 @@
+ /* Compare full immediate pressure before/after a timely screen. Preserve
+  * the other damage category, slower action uncertainty, and nonpreventable
+  * pressure. A rescue is a modeled survival crossover, not a guarantee. */
+-static bool32 SGTacticalScreenRescue(enum BattlerId actor, enum BattlerId victim, bool32 physical)
++static bool32 SGTacticalScreenForecast(enum BattlerId actor, enum BattlerId victim, bool32 physical, bool32 preventive)
+ {
+     if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM || SGTacticalConfusionHit(actor)) return FALSE;
+     u32 hp = gBattleMons[victim].hp;
+@@ -4019,7 +4102,17 @@
+         }
+         after += t.physical > t.special ? t.physical : t.special;
+     }
+-    return before >= hp && after < hp;
++    if (!preventive) return before >= hp && after < hp;
++    if (before >= hp || after >= before || before >= 65535) return FALSE;
++    u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++    if (before < due || after < due || pending < due) return FALSE;
++    u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? gBattleMons[victim].maxHP / 16 + 1 : 0;
++    return 2 * (before - due) + pending + extra >= hp && 2 * (after - due) + pending + extra < hp;
++}
++
++static bool32 SGTacticalScreenRescue(enum BattlerId actor, enum BattlerId victim, bool32 physical)
++{
++    return SGTacticalScreenForecast(actor, victim, physical, FALSE);
+ }
+ 
+ static bool32 SGTacticalSpeedFlip(enum BattlerId actor, enum BattlerId foe, u32 numerator, u32 denominator)
+@@ -4322,6 +4415,14 @@
+     {
+         if (SGTacticalScreenRescue(battler, battler, physicalScreen)) return 11500;
+         if (ally && incoming < hp && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
++        /* Preventive team screen before either ally enters immediate lethal
++         * range. The two-turn estimate counts pending damage once and keeps
++         * the opposite damage category. Do not stall a modeled partner KO. */
++        if (ally && incoming < hp && partnerHit < foeHP
++            && !(gBattleMons[battler].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++            && !SGTacticalConfusionHit(battler)
++            && (SGTacticalScreenForecast(battler, battler, physicalScreen, TRUE)
++                || SGTacticalScreenForecast(battler, partner, physicalScreen, TRUE))) return 11000;
+     }
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE)
+     {
