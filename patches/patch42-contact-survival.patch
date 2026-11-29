@@ -1,0 +1,153 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3023,6 +3023,79 @@
+     return SGTacticalDamageRange(battler, foe, move, ownTypes, foeTypes).high;
+ }
+ 
++/* Native end-turn poison/burn and Sticky Barb formulas, without recording
++ * traits or updating counters. This is gross cost; healing and other residuals
++ * can change the actual result. No estimate for Dynamax-scaled HP. */
++static u32 SGTacticalResidualCost(enum BattlerId actor)
++{
++    if (GetActiveGimmick(actor) == GIMMICK_DYNAMAX || SGTacticalTrait(actor, ABILITY_MAGIC_GUARD)) return 0;
++    u32 hp = gBattleMons[actor].maxHP, status = gBattleMons[actor].status1, cost = 0;
++    if (!hp) return 0;
++    if (!SGTacticalTrait(actor, ABILITY_POISON_HEAL))
++    {
++        if (status & STATUS1_TOXIC_POISON)
++        {
++            u32 ticks = (status & STATUS1_TOXIC_COUNTER) >> 8;
++            if (ticks < 15) ticks++;
++            cost += (hp / 16 ? hp / 16 : 1) * ticks;
++        }
++        else if (status & STATUS1_POISON) cost += hp / 8 ? hp / 8 : 1;
++    }
++    u32 burn = hp / ((GetConfig(B_BURN_DAMAGE) >= GEN_7 || GetConfig(B_BURN_DAMAGE) == GEN_1) ? 16 : 8);
++    if (status & STATUS1_BURN)
++    {
++        if (SGTacticalTrait(actor, ABILITY_HEATPROOF)) burn /= 2;
++        cost += burn ? burn : 1;
++    }
++    if (status & STATUS1_FROSTBITE)
++    {
++        u32 frost = hp / ((GetConfig(B_BURN_DAMAGE) >= GEN_7 || GetConfig(B_BURN_DAMAGE) == GEN_1) ? 16 : 8);
++        cost += frost ? frost : 1;
++    }
++    if (SGTacticalActiveHeld(actor, HOLD_EFFECT_STICKY_BARB)) cost += hp / 8 ? hp / 8 : 1;
++    return cost;
++}
++
++/* Mirror the native contact/held-item checks without the recording side
++ * effects of CanBattlerAvoidContactEffects or IsAbilityAndRecord. The raw
++ * trait model is approximate (suppression, multihit, substitute timing).
++ * Includes recoil math for supported effect metadata; does not admit moves. */
++static u32 SGTacticalAttackCost(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 damage)
++{
++    if (!damage || !gBattleMons[actor].maxHP || GetActiveGimmick(actor) == GIMMICK_DYNAMAX
++        || SGTacticalTrait(actor, ABILITY_MAGIC_GUARD)) return 0;
++    u32 hp = gBattleMons[actor].maxHP, cost = 0;
++    bool32 contact = MoveMakesContact(move) && !SGTacticalTrait(actor, ABILITY_LONG_REACH)
++        && !SGTacticalActiveHeld(actor, HOLD_EFFECT_PROTECTIVE_PADS)
++        && !(IsPunchingMove(move) && SGTacticalActiveHeld(actor, HOLD_EFFECT_PUNCHING_GLOVE));
++    if (contact && !gBattleMons[foe].volatiles.substitute)
++    {
++        u32 skin = hp / (GetConfig(B_ROUGH_SKIN_DMG) >= GEN_4 ? 8 : 16);
++        if (SGTacticalTrait(foe, ABILITY_IRON_BARBS)) cost += skin;
++        if (SGTacticalTrait(foe, ABILITY_ROUGH_SKIN)) cost += skin;
++        if (SGTacticalActiveHeld(foe, HOLD_EFFECT_ROCKY_HELMET)) cost += hp / 6 ? hp / 6 : 1;
++    }
++    if (SGTacticalActiveHeld(actor, HOLD_EFFECT_LIFE_ORB)) cost += hp / 10 ? hp / 10 : 1;
++    if (GetMoveEffect(move) == EFFECT_RECOIL && !SGTacticalTrait(actor, ABILITY_ROCK_HEAD))
++    {
++        if (damage > gBattleMons[foe].hp) damage = gBattleMons[foe].hp;
++        u32 pct = GetMoveRecoil(move);
++        u32 recoil = damage * (pct ? pct : 1) / 100;
++        cost += recoil ? recoil : 1;
++    }
++    return cost;
++}
++
++static u32 SGTacticalCostScore(u32 score, u32 hp, u32 cost, u32 residual)
++{
++    if (!score || !hp || !cost) return score;
++    /* Do not refuse the only legal attack. Prefer a viable safe alternative
++     * even over a projected KO when its retaliation could force replacement. */
++    if (cost >= hp || cost + residual >= hp) return 1 + score / 20000;
++    u32 value = score * (hp - cost) / hp;
++    return value ? value : 1;
++}
++
+ static u32 SGTacticalDamageScore(struct SGTacticalRange range, u32 hp, u32 accuracy)
+ {
+     if (!range.high || !hp) return 0;
+@@ -3382,7 +3455,7 @@
+      * attack urgent. Pending damage and self-hit risk increase vulnerability,
+      * never count as damage that denying this foe directly prevents. */
+     enum BattlerId other = foe ^ 2;
+-    u32 total = hit + SGTacticalPendingDamage(partner) + SGTacticalConfusionPressure(partner);
++    u32 total = hit + SGTacticalPendingDamage(partner) + SGTacticalConfusionPressure(partner) + SGTacticalResidualCost(partner);
+     if (IsBattlerAlive(other))
+     {
+         struct SGTacticalThreat o = SGTacticalReadThreat(other, partner);
+@@ -3685,11 +3758,33 @@
+     return score;
+ }
+ 
++/* The native engine may retarget a selected attack after an earlier KO.
++ * Only account for the alternate foe when the same-turn partner receipt,
++ * strict modeled order and low-roll KO support that possibility. */
++static u32 SGTacticalRetaliationCost(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                     u32 damage, const struct SGTacticalPlan *plan)
++{
++    u32 cost = SGTacticalAttackCost(actor, foe, move, damage);
++    enum BattlerId partner = actor ^ 2, other = foe ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || !plan
++        || plan->target != foe || !IsBattlerAlive(partner) || !IsBattlerAlive(other)
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || SGTacticalPartnerHit(actor, foe, plan) < gBattleMons[foe].hp
++        || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)) return cost;
++    s32 p = GetMovePriority(plan->move), a = GetMovePriority(move);
++    if (p < a || (p == a && SGTacticalEffectiveSpeed(partner) <= SGTacticalEffectiveSpeed(actor))) return cost;
++    enum Type own[3];
++    GetBattlerTypes(actor, FALSE, own);
++    u32 alt = SGTacticalPlainRange(actor, other, move, own).high;
++    u32 otherCost = SGTacticalAttackCost(actor, other, move, alt);
++    return otherCost > cost ? otherCost : cost;
++}
++
+ /* Estimated immediate threat plus imminent pending damage, not a prediction
+  * of chosen actions. Forecast-only charges do not count as immediate hits. */
+ static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3])
+ {
+-    u32 sum = SGTacticalPendingDamage(battler) + SGTacticalConfusionPressure(battler);
++    u32 sum = SGTacticalPendingDamage(battler) + SGTacticalConfusionPressure(battler) + SGTacticalResidualCost(battler);
+     for (u32 i = 0; i < 3; i++)
+         if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
+     for (enum BattlerId foe = 1; foe < 4 && foe < gBattlersCount; foe += 2)
+@@ -3725,7 +3820,7 @@
+ {
+     if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM || SGTacticalConfusionHit(actor)) return FALSE;
+     u32 hp = gBattleMons[victim].hp;
+-    u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalConfusionPressure(victim);
++    u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalConfusionPressure(victim) + SGTacticalResidualCost(victim);
+     u32 before = fixed, after = fixed;
+     u32 speed = SGTacticalEffectiveSpeed(actor);
+     if (!hp || !speed || fixed >= hp) return FALSE;
+@@ -3821,7 +3916,7 @@
+         /* Never stall alone or protect twice in a row. The partner must already
+          * have a credible attack that can remove a threatening foe. */
+         if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP
+-            || SGTacticalPendingDamage(battler) || SGTacticalConfusionHit(battler) >= hp) return 0;
++            || SGTacticalPendingDamage(battler) || SGTacticalConfusionHit(battler) + SGTacticalResidualCost(battler) >= hp) return 0;
+         return 10000;
+     }
+     /* Emergency team screens should not be subject to the long offensive
+@@ -3947,6 +4042,8 @@
+             score += 1800; /* useful turn denial, below reliable KO */
+         score = SGTacticalSurvivalScore(score, danger);
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
++        score = SGTacticalCostScore(score, gBattleMons[battler].hp,
++            SGTacticalRetaliationCost(battler, foe, move, damage, plan), SGTacticalResidualCost(battler));
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
