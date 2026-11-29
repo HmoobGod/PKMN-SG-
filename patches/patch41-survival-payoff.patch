@@ -1,0 +1,247 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2957,6 +2957,25 @@
+         return (struct SGTacticalRange){0};
+     bool32 physical = GetMoveCategory(move) == DAMAGE_CATEGORY_PHYSICAL;
+     u32 atk = SGTacticalStat(battler, physical ? STAT_ATK : STAT_SPATK);
++    /* Native Meteor Beam/Electro Shot grant Sp. Atk on the charge turn.
++     * A current locked continuation already contains that stage change.
++     * Only forecast the extra boost for enemy attacks; no hypothetical writes. */
++    if (!IsOnPlayerSide(battler) && !physical
++        && (move == MOVE_METEOR_BEAM || move == MOVE_ELECTRO_SHOT)
++        && GetMoveEffect(move) == EFFECT_TWO_TURNS_ATTACK
++        && !(gBattleMons[battler].volatiles.multipleTurns && gLockedMoves[battler] == move)
++        && !SGTacticalTrait(battler, ABILITY_CONTRARY)
++        && !SGTacticalTrait(battler, ABILITY_FLEXIBLE)
++        && !SGTacticalTrait(foe, ABILITY_UNAWARE))
++    {
++        int stage = gBattleMons[battler].statStages[STAT_SPATK];
++        if (stage >= 0 && stage < MAX_STAT_STAGE)
++        {
++            stage += SGTacticalTrait(battler, ABILITY_SIMPLE) ? 2 : 1;
++            if (stage > MAX_STAT_STAGE) stage = MAX_STAT_STAGE;
++            atk = gBattleMons[battler].spAttack * gStatStageRatios[stage][0] / gStatStageRatios[stage][1];
++        }
++    }
+     u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
+     u32 level = gBattleMons[battler].level, power = GetMovePower(move);
+     if (!atk || !def || !level || level > 100 || !power || power > 255)
+@@ -3134,6 +3153,29 @@
+     return SGTacticalPendingDamageWithin(victim, 1);
+ }
+ 
++/* CancelerConfused decrements before rolling; counter 1 normally expires.
++ * The native self-inflicted context uses MOVE_NONE, fixed 40 power, no crit
++ * or random damage roll. Reuse staged physical stats and base arithmetic.
++ * Badge/other pre-roll modifiers and actual prevention are not modeled. */
++static u32 SGTacticalConfusionHit(enum BattlerId actor)
++{
++    u32 turns = gBattleMons[actor].volatiles.confusionTurns;
++    if (!turns || (turns == 1 && !gBattleMons[actor].volatiles.infiniteConfusion)) return 0;
++    u32 atk = SGTacticalStat(actor, STAT_ATK), def = SGTacticalStat(actor, STAT_DEF);
++    u32 level = gBattleMons[actor].level;
++    if (!atk || !def || !level || level > 100) return 0;
++    if (atk > 65535) atk = 65535;
++    if (def > 65535) def = 65535;
++    return CalculateBaseDamage(40, atk, level, def);
++}
++
++static u32 SGTacticalConfusionPressure(enum BattlerId actor)
++{
++    u32 hit = SGTacticalConfusionHit(actor);
++    u32 chance = GetConfig(B_CONFUSION_SELF_DMG_CHANCE) >= GEN_7 ? 33 : 50;
++    return (hit * chance + 99) / 100;
++}
++
+ static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
+ {
+     u32 speed = SGTacticalStat(actor, STAT_SPEED);
+@@ -3334,8 +3376,20 @@
+         || !IsBattlerAlive(partner) || !IsBattlerAlive(foe)) return 0;
+     struct SGTacticalThreat t = SGTacticalReadThreat(foe, partner);
+     u32 hit = t.physical > t.special ? t.physical : t.special, hp = gBattleMons[partner].hp;
+-    if (!t.known || !hp) return 0;
+-    return hit >= hp ? 100 : hit * 100 / hp;
++    if (!t.known || !hp || !hit) return 0;
++    u32 risk = hit >= hp ? 100 : hit * 100 / hp;
++    /* Combined pressure can make a meaningful but individually nonlethal
++     * attack urgent. Pending damage and self-hit risk increase vulnerability,
++     * never count as damage that denying this foe directly prevents. */
++    enum BattlerId other = foe ^ 2;
++    u32 total = hit + SGTacticalPendingDamage(partner) + SGTacticalConfusionPressure(partner);
++    if (IsBattlerAlive(other))
++    {
++        struct SGTacticalThreat o = SGTacticalReadThreat(other, partner);
++        total += o.physical > o.special ? o.physical : o.special;
++    }
++    if (risk >= 25 && risk < 50 && total >= hp) risk = 50;
++    return risk;
+ }
+ 
+ static u32 SGTacticalSurvivalScore(u32 score, u32 danger)
+@@ -3345,6 +3399,27 @@
+     return danger >= 35 ? score + score * danger / 400 : score;
+ }
+ 
++static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3]);
++
++/* Toxic native ticks are maxHP/16 times the increasing counter. Only relax
++ * the three-hit gate for a modeled two-turn payoff with safe pressure for
++ * both active allies. Forecast, not an assumption that poison always lands. */
++static bool32 SGTacticalToxicPayoff(enum BattlerId actor, enum BattlerId foe, u32 direct)
++{
++    u32 hp = gBattleMons[foe].hp, tick = gBattleMons[foe].maxHP / 16;
++    if (!direct || direct * 2 >= hp || direct * 85 / 100 + 3 * tick < hp
++        || GetActiveGimmick(foe) == GIMMICK_DYNAMAX || SGTacticalConfusionHit(actor)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i += 2)
++    {
++        if (!IsBattlerAlive(i)) continue;
++        enum Type own[3];
++        GetBattlerTypes(i, FALSE, own);
++        if (SGTacticalPressure(i, own) * 2 >= gBattleMons[i].hp
++            || SGTacticalPendingDamageWithin(i, 2) >= gBattleMons[i].hp) return FALSE;
++    }
++    return TRUE;
++}
++
+ static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                              const enum Type types[3], u32 bestDamage)
+ {
+@@ -3363,7 +3438,12 @@
+     bool32 mitigation = move == MOVE_SPORE || move == MOVE_SLEEP_POWDER || move == MOVE_HYPNOSIS
+         || move == MOVE_SING || move == MOVE_LOVELY_KISS || move == MOVE_WILL_O_WISP
+         || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_DISABLE || move == MOVE_ENCORE;
+-    if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
++    bool32 toxicPayoff = move == MOVE_TOXIC && SGTacticalToxicPayoff(battler, foe, bestDamage);
++    /* A native-confirmed useful status action may justify Taunt despite a
++     * shorter damage horizon. This is conditional on sampled action order. */
++    bool32 tauntPayoff = move == MOVE_TAUNT && SGTacticalCommittedBonus(battler, foe, move, 1) > 1;
++    if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)
++        && !toxicPayoff && !tauntPayoff) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+     u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
+     u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
+@@ -3439,7 +3519,7 @@
+                 || SGTacticalTrait(foe, ABILITY_POISON_HEAL) || SGTacticalTrait(foe, ABILITY_MAGIC_GUARD)
+                 || SGTacticalTrait(foe, ABILITY_GUTS) || SGTacticalTrait(foe, ABILITY_TOXIC_BOOST)
+                 || SGTacticalSideTrait(foe, ABILITY_PASTEL_VEIL) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_PSN)) return 0;
+-            value = move == MOVE_TOXIC ? 45 : 22;
++            value = move == MOVE_TOXIC ? (toxicPayoff ? 80 : 45) : 22;
+             break;
+         default: return 0;
+         }
+@@ -3475,7 +3555,7 @@
+             }
+         }
+         if (!useful) return 0;
+-        value = lastSupport ? 82 : (useful >= 2 ? 62 : 38);
++        value = lastSupport ? 82 : (tauntPayoff ? 80 : (useful >= 2 ? 62 : 38));
+     }
+     else if (move == MOVE_CONFUSE_RAY && effect == EFFECT_CONFUSE)
+     {
+@@ -3609,7 +3689,7 @@
+  * of chosen actions. Forecast-only charges do not count as immediate hits. */
+ static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3])
+ {
+-    u32 sum = SGTacticalPendingDamage(battler);
++    u32 sum = SGTacticalPendingDamage(battler) + SGTacticalConfusionPressure(battler);
+     for (u32 i = 0; i < 3; i++)
+         if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
+     for (enum BattlerId foe = 1; foe < 4 && foe < gBattlersCount; foe += 2)
+@@ -3625,6 +3705,48 @@
+     return sum;
+ }
+ 
++/* Positive-priority damaging alternatives make a speed-only rescue
++ * uncertain. Do not assume the opponent chooses a slower move. */
++static bool32 SGTacticalFoePositivePriority(enum BattlerId foe)
++{
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (SGTacticalEnemyMoveAvailable(foe, i) && SGTacticalThreatMove(foe, m, FALSE)
++            && GetMovePriority(m) > 0) return TRUE;
++    }
++    return FALSE;
++}
++
++/* Compare full immediate pressure before/after a timely screen. Preserve
++ * the other damage category, slower action uncertainty, and nonpreventable
++ * pressure. A rescue is a modeled survival crossover, not a guarantee. */
++static bool32 SGTacticalScreenRescue(enum BattlerId actor, enum BattlerId victim, bool32 physical)
++{
++    if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM || SGTacticalConfusionHit(actor)) return FALSE;
++    u32 hp = gBattleMons[victim].hp;
++    u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalConfusionPressure(victim);
++    u32 before = fixed, after = fixed;
++    u32 speed = SGTacticalEffectiveSpeed(actor);
++    if (!hp || !speed || fixed >= hp) return FALSE;
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        before += t.physical > t.special ? t.physical : t.special;
++        if (speed > SGTacticalEffectiveSpeed(foe) && !SGTacticalFoePositivePriority(foe)
++            && !SGTacticalTrait(foe, ABILITY_INFILTRATOR) && !SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++            && !SGTacticalTrait(foe, ABILITY_TIDAL_DEITY))
++        {
++            uq4_12_t factor = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) ? UQ_4_12(0.667) : UQ_4_12(0.5);
++            if (physical) t.physical = uq4_12_multiply_by_int_half_down(factor, t.physical);
++            else t.special = uq4_12_multiply_by_int_half_down(factor, t.special);
++        }
++        after += t.physical > t.special ? t.physical : t.special;
++    }
++    return before >= hp && after < hp;
++}
++
+ static bool32 SGTacticalSpeedFlip(enum BattlerId actor, enum BattlerId foe, u32 numerator, u32 denominator)
+ {
+     u32 speed = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
+@@ -3699,10 +3821,36 @@
+         /* Never stall alone or protect twice in a row. The partner must already
+          * have a credible attack that can remove a threatening foe. */
+         if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP
+-            || SGTacticalPendingDamage(battler)) return 0;
++            || SGTacticalPendingDamage(battler) || SGTacticalConfusionHit(battler) >= hp) return 0;
+         return 10000;
+     }
+-    if (!durable || partnerHit >= foeHP) return 0;
++    /* Emergency team screens should not be subject to the long offensive
++     * setup gate. The user must be modeled to survive; another live ally
++     * must cross from unsafe to survivable, or the ordinary gate remains. */
++    bool32 physicalScreen = move == MOVE_REFLECT && effect == EFFECT_REFLECT;
++    bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
++    if (ally && direct && direct < foeHP && incoming < hp && (physicalScreen || specialScreen)
++        && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
++        && !(plan && plan->move == move)
++        && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
++    /* Dragon Dance can be useful outside the three-action setup horizon:
++     * if a faster foe threatens a two-action loss, a boost followed by a
++     * faster modeled knockout can avoid the second hit. Account for residual
++     * other-foe pressure and exclude confusion/pending damage. */
++    if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE
++        && direct && direct == physical && direct < foeHP && partnerHit < foeHP
++        && incoming < hp && incoming * 2 >= hp && !SGTacticalConfusionHit(battler)
++        && !SGTacticalPendingDamageWithin(battler, 2) && !SGTacticalTrait(battler, ABILITY_CONTRARY)
++        && gBattleMons[battler].statStages[STAT_ATK] == DEFAULT_STAT_STAGE
++        && gBattleMons[battler].statStages[STAT_SPEED] == DEFAULT_STAT_STAGE
++        && SGTacticalSpeedFlip(battler, foe, 3, 2) && !SGTacticalFoePositivePriority(foe)
++        && direct * 85 * 3 / 200 >= foeHP)
++    {
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, battler);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        if (hit && incoming >= hit && incoming + (incoming - hit) < hp) return 11500;
++    }
++    if (!durable || partnerHit >= foeHP || SGTacticalConfusionHit(battler) >= hp) return 0;
+     u32 physicalThreat = 0, specialThreat = 0;
+     if (move == MOVE_REFLECT || move == MOVE_LIGHT_SCREEN)
+     {
+@@ -3738,6 +3886,8 @@
+             || (ally && SGTacticalSpeedFlip(partner, foe, 2, 1)) ? 6500 : 0;
+     }
+     if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
++    if ((move == MOVE_SWORDS_DANCE || move == MOVE_DRAGON_DANCE)
++        && SGTacticalConfusionHit(battler)) return 0;
+     /* Do not spend a turn boosting if a sampled pending attack plus the
+      * ordinary incoming estimate may already exhaust the user's HP. */
+     if (gBattleStruct && gBattleStruct->futureSight[battler].counter > 1
