@@ -1,0 +1,252 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2981,10 +2981,11 @@
+  * weather/trait boosts precede item, Tailwind, paralysis and Swamp. No
+  * AI ability cache, badge query, or native item assertion. Raw traits may
+  * be suppressed; omitted conditional speed abilities are not exact bounds. */
+-static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
++static u32 SGTacticalEffectiveSpeedAtStage(enum BattlerId actor, int stage)
+ {
+-    u32 speed = SGTacticalStat(actor, STAT_SPEED), base = gBattleMons[actor].speed;
+-    if (gBattleMons[actor].statStages[STAT_SPEED] < 0 || gBattleMons[actor].statStages[STAT_SPEED] > MAX_STAT_STAGE) return 0;
++    if (stage < 0 || stage > MAX_STAT_STAGE) return 0;
++    u32 base = gBattleMons[actor].speed;
++    u32 speed = base * gStatStageRatios[stage][0] / gStatStageRatios[stage][1];
+     u32 weather = gBattleWeather;
+     for (u32 i = 0; i < gBattlersCount; i++)
+         if (IsBattlerAlive(i) && (SGTacticalTrait(i, ABILITY_CLOUD_NINE) || SGTacticalTrait(i, ABILITY_AIR_LOCK))) weather = B_WEATHER_NONE;
+@@ -3010,6 +3011,11 @@
+     return speed;
+ }
+ 
++static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
++{
++    return SGTacticalEffectiveSpeedAtStage(actor, gBattleMons[actor].statStages[STAT_SPEED]);
++}
++
+ /* Native speed-ratio power, guarded against a zero divisor. These two
+  * effects are supported for enemy forecast only; owned move admission is
+  * still separate. Trick Room changes order, not speed-based power. */
+@@ -3034,8 +3040,8 @@
+     }
+ }
+ 
+-static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+-                            const enum Type ownTypes[3], const enum Type foeTypes[3])
++static struct SGTacticalRange SGTacticalDamageRangePower(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power)
+ {
+     enum Type type = GetMoveType(move);
+     if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+@@ -3065,7 +3071,7 @@
+         }
+     }
+     u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
+-    u32 level = gBattleMons[battler].level, power = SGTacticalMovePower(battler, foe, move);
++    u32 level = gBattleMons[battler].level;
+     if (!atk || !def || !level || level > 100 || !power || power > 255)
+         return (struct SGTacticalRange){0};
+     if (atk > 65535) atk = 65535;
+@@ -3105,6 +3111,12 @@
+     };
+ }
+ 
++static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3])
++{
++    return SGTacticalDamageRangePower(battler, foe, move, ownTypes, foeTypes, SGTacticalMovePower(battler, foe, move));
++}
++
+ static u32 SGTacticalDamage(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+@@ -3572,6 +3584,59 @@
+     return TRUE;
+ }
+ 
++/* Three-turn poison payoff: two low-ish follow-up hits plus native 1+2+3
++ * poison ticks. Do not double-count a due pending hit on all three turns.
++ * Require a real advantage over three direct hits, and a safe team horizon.
++ * This is an estimate, not a guaranteed KO or status application. */
++static bool32 SGTacticalToxicLongPayoff(enum BattlerId actor, enum BattlerId foe, u32 direct)
++{
++    u32 hp = gBattleMons[foe].hp, tick = gBattleMons[foe].maxHP / 16;
++    if (!direct || direct * 3 >= hp || !tick || direct * 2 * 85 / 100 + 6 * tick < hp
++        || 6 * tick <= direct || SGTacticalAccuracy(actor, foe, MOVE_TOXIC) < 85
++        || GetActiveGimmick(foe) == GIMMICK_DYNAMAX || SGTacticalConfusionHit(actor)
++        || SGTacticalHeld(foe, HOLD_EFFECT_LEFTOVERS) || SGTacticalHeld(foe, HOLD_EFFECT_BLACK_SLUDGE)) return FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (SGTacticalEnemyMoveAvailable(foe, i)
++            && (GetMoveEffect(m) == EFFECT_RESTORE_HP || GetMoveEffect(m) == EFFECT_ROOST)) return FALSE;
++    }
++    for (u32 i = 0; i < gBattlersCount; i += 2)
++    {
++        if (!IsBattlerAlive(i)) continue;
++        enum Type own[3];
++        GetBattlerTypes(i, FALSE, own);
++        u32 pressure = SGTacticalPressure(i, own), due = SGTacticalPendingDamage(i);
++        if (pressure < due || pressure >= 65535 || SGTacticalConfusionHit(i)) return FALSE;
++        u32 horizon = 3 * (pressure - due) + SGTacticalPendingDamageWithin(i, 3);
++        if (gBattleMons[i].status1 & STATUS1_TOXIC_POISON) horizon += 3 * (gBattleMons[i].maxHP / 16 + 1);
++        if (horizon >= gBattleMons[i].hp) return FALSE;
++    }
++    return TRUE;
++}
++
++/* Native AI checks recovery utility and turn order. A recent actual heal
++ * at low HP justifies proactive Taunt when another heal could erase our
++ * damage. This is not a claim that the foe will choose recovery. */
++static bool32 SGTacticalRecoveryEarly(enum BattlerId actor, enum BattlerId foe, enum Move heal, enum Move attack);
++static bool32 SGTacticalTauntRecoveryPayoff(enum BattlerId actor, enum BattlerId foe, u32 direct)
++{
++    enum Move last = gLastMoves[foe];
++    u32 hp = gBattleMons[foe].hp, maxHP = gBattleMons[foe].maxHP;
++    if (!direct || direct >= hp || hp * 2 > maxHP || direct >= maxHP / 2
++        || last == MOVE_NONE || last >= MOVES_COUNT || gBattleMons[foe].volatiles.healBlock
++        || (GetMoveEffect(last) != EFFECT_RESTORE_HP && GetMoveEffect(last) != EFFECT_ROOST)
++        || SGTacticalConfusionHit(actor) || SGTacticalRecoveryEarly(actor, foe, MOVE_TAUNT, last)
++        || SGTacticalTrait(foe, ABILITY_PRANKSTER)) return FALSE;
++    bool32 available = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[foe].moves[i] == last && SGTacticalEnemyMoveAvailable(foe, i)) available = TRUE;
++    if (!available) return FALSE;
++    enum Type types[3];
++    GetBattlerTypes(actor, FALSE, types);
++    return SGTacticalPressure(actor, types) < gBattleMons[actor].hp;
++}
++
+ static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                              const enum Type types[3], u32 bestDamage)
+ {
+@@ -3590,10 +3655,12 @@
+     bool32 mitigation = move == MOVE_SPORE || move == MOVE_SLEEP_POWDER || move == MOVE_HYPNOSIS
+         || move == MOVE_SING || move == MOVE_LOVELY_KISS || move == MOVE_WILL_O_WISP
+         || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_DISABLE || move == MOVE_ENCORE;
+-    bool32 toxicPayoff = move == MOVE_TOXIC && SGTacticalToxicPayoff(battler, foe, bestDamage);
++    bool32 toxicLong = move == MOVE_TOXIC && SGTacticalToxicLongPayoff(battler, foe, bestDamage);
++    bool32 toxicPayoff = move == MOVE_TOXIC && (toxicLong || SGTacticalToxicPayoff(battler, foe, bestDamage));
+     /* A native-confirmed useful status action may justify Taunt despite a
+      * shorter damage horizon. This is conditional on sampled action order. */
+-    bool32 tauntPayoff = move == MOVE_TAUNT && SGTacticalCommittedBonus(battler, foe, move, 1) > 1;
++    bool32 tauntRecovery = move == MOVE_TAUNT && SGTacticalTauntRecoveryPayoff(battler, foe, bestDamage);
++    bool32 tauntPayoff = move == MOVE_TAUNT && (tauntRecovery || SGTacticalCommittedBonus(battler, foe, move, 1) > 1);
+     if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)
+         && !toxicPayoff && !tauntPayoff) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+@@ -3671,7 +3738,7 @@
+                 || SGTacticalTrait(foe, ABILITY_POISON_HEAL) || SGTacticalTrait(foe, ABILITY_MAGIC_GUARD)
+                 || SGTacticalTrait(foe, ABILITY_GUTS) || SGTacticalTrait(foe, ABILITY_TOXIC_BOOST)
+                 || SGTacticalSideTrait(foe, ABILITY_PASTEL_VEIL) || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_PSN)) return 0;
+-            value = move == MOVE_TOXIC ? (toxicPayoff ? 80 : 45) : 22;
++            value = move == MOVE_TOXIC ? (toxicLong ? 85 : toxicPayoff ? 80 : 45) : 22;
+             break;
+         default: return 0;
+         }
+@@ -3707,7 +3774,7 @@
+             }
+         }
+         if (!useful) return 0;
+-        value = lastSupport ? 82 : (tauntPayoff ? 80 : (useful >= 2 ? 62 : 38));
++        value = tauntRecovery ? 90 : (lastSupport ? 82 : (tauntPayoff ? 80 : (useful >= 2 ? 62 : 38)));
+     }
+     else if (move == MOVE_CONFUSE_RAY && effect == EFFECT_CONFUSE)
+     {
+@@ -3832,7 +3899,7 @@
+     {
+         if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
+     }
+-    if ((move == MOVE_ENCORE || move == MOVE_DISABLE)
++    if ((move == MOVE_ENCORE || move == MOVE_DISABLE || move == MOVE_TOXIC || move == MOVE_TAUNT)
+         && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+         return score / 4;
+     if (!IsBattleMoveStatus(move))
+@@ -4032,6 +4099,51 @@
+     return healed > incoming;
+ }
+ 
++/* Native Gyro Ball power rises with the defender's effective speed.
++ * Use the same pure damage formula with prospective speed, never write a
++ * hypothetical stage to gBattleMons. Count only the increased per-foe max. */
++static bool32 SGTacticalDragonSpeedFlip(enum BattlerId actor, enum BattlerId foe)
++{
++    int stage = gBattleMons[actor].statStages[STAT_SPEED];
++    if (stage < 0 || stage >= MAX_STAT_STAGE || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++        || SGTacticalTrait(actor, ABILITY_CONTRARY) || SGTacticalFoePositivePriority(foe)) return FALSE;
++    int after = stage + (SGTacticalTrait(actor, ABILITY_SIMPLE) ? 2 : 1);
++    if (after > MAX_STAT_STAGE) after = MAX_STAT_STAGE;
++    u32 speed = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
++    return speed && other >= speed && SGTacticalEffectiveSpeedAtStage(actor, after) > other;
++}
++
++static u32 SGTacticalBoostedGyroPressure(enum BattlerId actor, const enum Type ownTypes[3], u32 incoming)
++{
++    int stage = gBattleMons[actor].statStages[STAT_SPEED];
++    if (stage < 0 || stage >= MAX_STAT_STAGE || incoming >= 65535) return incoming;
++    int after = stage + (SGTacticalTrait(actor, ABILITY_SIMPLE) ? 2 : 1);
++    if (after > MAX_STAT_STAGE) after = MAX_STAT_STAGE;
++    u32 speed = SGTacticalEffectiveSpeedAtStage(actor, after);
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, actor);
++        u32 old = t.physical > t.special ? t.physical : t.special, worst = old;
++        u32 enemySpeed = SGTacticalEffectiveSpeed(foe);
++        if (!enemySpeed) continue;
++        enum Type types[3];
++        GetBattlerTypes(foe, FALSE, types);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || GetMoveEffect(m) != EFFECT_GYRO_BALL
++                || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 power = 25 * speed / enemySpeed + 1;
++            if (power > 150) power = 150;
++            u32 hit = SGTacticalDamageRangePower(foe, actor, m, types, ownTypes, power).high;
++            if (hit > worst) worst = hit;
++        }
++        incoming += worst - old;
++    }
++    return incoming;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -4099,6 +4211,12 @@
+         if (SGTacticalScreenRescue(battler, battler, physicalScreen)) return 11500;
+         if (ally && incoming < hp && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
+     }
++    if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE)
++    {
++        u32 boostedPressure = SGTacticalBoostedGyroPressure(battler, info->monTypes, incoming);
++        if (boostedPressure > incoming && boostedPressure >= hp) return 0;
++        incoming = boostedPressure;
++    }
+     /* Dragon Dance can be useful outside the three-action setup horizon:
+      * if a faster foe threatens a two-action loss, a boost followed by a
+      * faster modeled knockout can avoid the second hit. Account for residual
+@@ -4109,7 +4227,7 @@
+         && !SGTacticalPendingDamageWithin(battler, 2) && !SGTacticalTrait(battler, ABILITY_CONTRARY)
+         && gBattleMons[battler].statStages[STAT_ATK] == DEFAULT_STAT_STAGE
+         && gBattleMons[battler].statStages[STAT_SPEED] == DEFAULT_STAT_STAGE
+-        && SGTacticalSpeedFlip(battler, foe, 3, 2) && !SGTacticalFoePositivePriority(foe)
++        && SGTacticalDragonSpeedFlip(battler, foe)
+         && direct * 85 * 3 / 200 >= foeHP)
+     {
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, battler);
+@@ -4173,8 +4291,12 @@
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE && physical > special
+         && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE
+         && gBattleMons[battler].statStages[STAT_SPEED] < MAX_STAT_STAGE)
+-        return (SGTacticalSpeedFlip(battler, foe, 3, 2) ? 6900 : 4600)
++    {
++        bool32 flip = SGTacticalDragonSpeedFlip(battler, foe);
++        if (ally && IsBattlerAlive(foe ^ 2)) flip |= SGTacticalDragonSpeedFlip(battler, foe ^ 2);
++        return (flip ? 6900 : 4600)
+             + SGTacticalSetupBonus(battler, STAT_ATK, 1, physical, foeHP, incoming);
++    }
+     return 0;
+ }
+ 
