@@ -1,0 +1,157 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2964,7 +2964,8 @@
+     if (atk > 65535) atk = 65535;
+     if (def > 65535) def = 65535;
+     /* Obvious immunity/absorption cases; native engine remains final authority. */
+-    if ((type == TYPE_GROUND && (SGTacticalTrait(foe, ABILITY_LEVITATE) || SGTacticalTrait(foe, ABILITY_EARTH_EATER)))
++    if ((IsSoundMove(move) && SGTacticalTrait(foe, ABILITY_SOUNDPROOF))
++        || (type == TYPE_GROUND && (SGTacticalTrait(foe, ABILITY_LEVITATE) || SGTacticalTrait(foe, ABILITY_EARTH_EATER)))
+         || (type == TYPE_ELECTRIC && (SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) || SGTacticalTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)))
+         || (type == TYPE_FIRE && SGTacticalTrait(foe, ABILITY_FLASH_FIRE))
+         || (type == TYPE_WATER && (SGTacticalTrait(foe, ABILITY_WATER_ABSORB) || SGTacticalTrait(foe, ABILITY_STORM_DRAIN) || SGTacticalTrait(foe, ABILITY_DRY_SKIN)))
+@@ -3047,7 +3048,7 @@
+         if (m == MOVE_NONE || m >= MOVES_COUNT) continue;
+         enum MoveTarget target = GetBattlerMoveTargetType(foe, m);
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT
+-            || (target != TARGET_SELECTED && target != TARGET_BOTH)) continue;
++            || (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY)) continue;
+         t.known = TRUE;
+         if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
+         u32 hit = SGTacticalDamage(foe, victim, m, own, other);
+@@ -3094,7 +3095,7 @@
+ {
+     enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+     if (IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT
+-        || (target != TARGET_SELECTED && target != TARGET_BOTH)) return FALSE;
++        || (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY)) return FALSE;
+     enum Type foeTypes[3];
+     GetBattlerTypes(foe, FALSE, foeTypes);
+     *percent = 0;
+@@ -3217,6 +3218,8 @@
+         switch (GetMoveEffect(committed))
+         {
+         case EFFECT_ATTACK_UP_2: case EFFECT_CALM_MIND: case EFFECT_DRAGON_DANCE:
++        case EFFECT_SPEED_UP: case EFFECT_SPEED_UP_2: case EFFECT_DEFENSE_UP_2:
++        case EFFECT_SPECIAL_DEFENSE_UP_2: case EFFECT_SPECIAL_ATTACK_UP_2:
+         case EFFECT_RESTORE_HP: case EFFECT_ROOST: case EFFECT_REFLECT:
+         case EFFECT_LIGHT_SCREEN: case EFFECT_TAILWIND: case EFFECT_NON_VOLATILE_STATUS:
+         case EFFECT_CONFUSE: case EFFECT_PROTECT: case EFFECT_HELPING_HAND:
+@@ -3226,7 +3229,8 @@
+     }
+     if (IsBattleMoveStatus(committed)) return value;
+     enum MoveTarget kind = GetBattlerMoveTargetType(foe, committed);
+-    if (kind != TARGET_BOTH && (kind != TARGET_SELECTED || GetBattlerSide(target) != GetBattlerSide(actor))) return value;
++    if (kind != TARGET_BOTH && kind != TARGET_FOES_AND_ALLY
++        && (kind != TARGET_SELECTED || GetBattlerSide(target) != GetBattlerSide(actor))) return value;
+     if ((move == MOVE_DISABLE && committed == gLastMoves[foe])
+         || (move == MOVE_ENCORE && committed != gLastMoves[foe]))
+         return value + 10 > 100 ? 100 : value + 10;
+@@ -3246,21 +3250,58 @@
+     return FALSE;
+ }
+ 
++/* Threat to a living teammate, not a claim that the enemy will target it.
++ * Include opponent-and-ally spread attacks (e.g. Boomburst). Cap at 100% HP.
++ * The extra score is doubles-only and never grants new move eligibility. */
++static u32 SGTacticalPartnerDanger(enum BattlerId actor, enum BattlerId foe)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(partner) || !IsBattlerAlive(foe)) return 0;
++    struct SGTacticalThreat t = SGTacticalReadThreat(foe, partner);
++    u32 hit = t.physical > t.special ? t.physical : t.special, hp = gBattleMons[partner].hp;
++    if (!t.known || !hp) return 0;
++    return hit >= hp ? 100 : hit * 100 / hp;
++}
++
++static u32 SGTacticalSurvivalScore(u32 score, u32 danger)
++{
++    /* Modest preference for making progress against a threat; keep direct
++     * KO and existing coordination weights dominant. */
++    return danger >= 35 ? score + score * danger / 400 : score;
++}
++
+ static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                              const enum Type types[3], u32 bestDamage)
+ {
+     /* Only selected-opponent moves, and only when there is a viable attack
+      * to follow. Never loop on a status-only moveset or repeat a failed move. */
+-    if (!bestDamage || bestDamage * 3 >= gBattleMons[foe].hp
++    if (!bestDamage || bestDamage >= gBattleMons[foe].hp
+         || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+         || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
+         || SGTacticalStatusBlocked(foe, move, types)
+         || (GetConfig(B_PRANKSTER_DARK_TYPES) >= GEN_7 && SGTacticalType(types, TYPE_DARK)
+             && SGTacticalTrait(battler, ABILITY_PRANKSTER)))
+         return 0;
++    u32 danger = SGTacticalPartnerDanger(battler, foe);
++    bool32 emergency = danger >= 50 && !(gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++        && SGTacticalEffectiveSpeed(battler) > SGTacticalEffectiveSpeed(foe);
++    bool32 mitigation = move == MOVE_SPORE || move == MOVE_SLEEP_POWDER || move == MOVE_HYPNOSIS
++        || move == MOVE_SING || move == MOVE_LOVELY_KISS || move == MOVE_WILL_O_WISP
++        || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_DISABLE || move == MOVE_ENCORE;
++    if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+     u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
+     u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
++    if (emergency)
++    {
++        struct SGTacticalThreat partnerThreat = SGTacticalReadThreat(foe, battler ^ 2);
++        if (partnerThreat.known)
++        {
++            if (partnerThreat.physical > atk) atk = partnerThreat.physical;
++            if (partnerThreat.special > spa) spa = partnerThreat.special;
++        }
++    }
+     bool32 speedFlip = SGTacticalSlowFlip(battler, foe, TRUE);
+     bool32 stageFlip = SGTacticalSlowFlip(battler, foe, FALSE);
+     if (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
+@@ -3348,6 +3389,8 @@
+             switch (GetMoveEffect(m))
+             {
+             case EFFECT_ATTACK_UP_2: case EFFECT_CALM_MIND: case EFFECT_DRAGON_DANCE:
++            case EFFECT_SPEED_UP: case EFFECT_SPEED_UP_2: case EFFECT_DEFENSE_UP_2:
++            case EFFECT_SPECIAL_DEFENSE_UP_2: case EFFECT_SPECIAL_ATTACK_UP_2:
+             case EFFECT_RESTORE_HP: case EFFECT_ROOST: case EFFECT_REFLECT:
+             case EFFECT_LIGHT_SCREEN: case EFFECT_TAILWIND: case EFFECT_NON_VOLATILE_STATUS:
+             case EFFECT_CONFUSE: case EFFECT_PROTECT: case EFFECT_HELPING_HAND:
+@@ -3393,6 +3436,13 @@
+         else return 0;
+         if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
+     }
++    /* Toxic is slow pressure, not immediate protection. Keep the ordinary
++     * score for it and Taunt rather than pretending they stop direct damage. */
++    if (value && emergency && mitigation && value >= 60)
++    {
++        value += 20;
++        if (value > 100) value = 100;
++    }
+     return SGTacticalCommittedBonus(battler, foe, move, value) * SGTacticalAccuracy(battler, foe, move);
+ }
+ 
+@@ -3503,7 +3553,7 @@
+             if (!SGTacticalEnemyMoveAvailable(foe, i)
+                 || IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT) continue;
+             enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+-            if (target != TARGET_SELECTED && target != TARGET_BOTH) continue;
++            if (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY) continue;
+             u32 damage = SGTacticalDamage(foe, battler, move, types, ownTypes);
+             if (damage > best) best = damage;
+         }
+@@ -3646,6 +3696,7 @@
+     for (u32 i = 0; i < ARRAY_COUNT(foeTypes); i++)
+         if (foeTypes[i] >= TYPE_STELLAR || foeTypes[i] == TYPE_NONE)
+             return 0;
++    u32 danger = SGTacticalPartnerDanger(battler, foe);
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+         enum Move move = info->moves[i];
+@@ -3668,6 +3719,7 @@
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+             && !SGTacticalTrait(battler, ABILITY_SHEER_FORCE) && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK))
+             score += 1800; /* useful turn denial, below reliable KO */
++        score = SGTacticalSurvivalScore(score, danger);
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
