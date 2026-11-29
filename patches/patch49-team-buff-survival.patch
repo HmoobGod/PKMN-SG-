@@ -1,0 +1,162 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2981,7 +2981,7 @@
+  * weather/trait boosts precede item, Tailwind, paralysis and Swamp. No
+  * AI ability cache, badge query, or native item assertion. Raw traits may
+  * be suppressed; omitted conditional speed abilities are not exact bounds. */
+-static u32 SGTacticalEffectiveSpeedAtStage(enum BattlerId actor, int stage)
++static u32 SGTacticalEffectiveSpeedWithWind(enum BattlerId actor, int stage, bool32 prospectiveWind)
+ {
+     if (stage < 0 || stage > MAX_STAT_STAGE) return 0;
+     u32 base = gBattleMons[actor].speed;
+@@ -3005,12 +3005,17 @@
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_POWER_ITEM)) speed /= 2;
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_IRON_BALL)) speed /= 2;
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_CHOICE_SCARF) && GetActiveGimmick(actor) != GIMMICK_DYNAMAX) speed = speed * 150 / 100;
+-    if (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_TAILWIND) speed *= 2;
++    if (prospectiveWind || (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_TAILWIND)) speed *= 2;
+     if ((gBattleMons[actor].status1 & STATUS1_PARALYSIS) && !SGTacticalTrait(actor, ABILITY_QUICK_FEET)) speed /= GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4;
+     if (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_SWAMP) speed /= 4;
+     return speed;
+ }
+ 
++static u32 SGTacticalEffectiveSpeedAtStage(enum BattlerId actor, int stage)
++{
++    return SGTacticalEffectiveSpeedWithWind(actor, stage, FALSE);
++}
++
+ static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
+ {
+     return SGTacticalEffectiveSpeedAtStage(actor, gBattleMons[actor].statStages[STAT_SPEED]);
+@@ -4059,6 +4064,41 @@
+     return !own || !other || ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) ? other <= own : other >= own);
+ }
+ 
++/* Native GetBattlerTypes removes Flying only from the first two types,
++ * not from ability-added third types. Support the ordinary non-gimmick
++ * one/two-type case; treat newly exposed Ground as a potential hit even
++ * if another grounding exception would prevent it. Keep original pending
++ * damage and never assume a post-Roost reduction. */
++static bool32 SGTacticalRoostPressure(enum BattlerId actor, const enum Type ownTypes[3], u32 *incoming)
++{
++    if (!SGTacticalType(ownTypes, TYPE_FLYING)) return TRUE;
++    if (GetActiveGimmick(actor) != GIMMICK_NONE || ownTypes[2] != TYPE_MYSTERY) return FALSE;
++    enum Type after[3];
++    GetBattlerTypes(actor, FALSE, after);
++    for (u32 i = 0; i < 3; i++) if (after[i] != ownTypes[i]) return FALSE;
++    if (after[0] == TYPE_FLYING && after[1] == TYPE_FLYING)
++        after[0] = after[1] = TYPE_NORMAL;
++    else if (after[0] == TYPE_FLYING) after[0] = TYPE_MYSTERY;
++    else if (after[1] == TYPE_FLYING) after[1] = TYPE_MYSTERY;
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, actor);
++        u32 old = t.physical > t.special ? t.physical : t.special, worst = old;
++        enum Type types[3];
++        GetBattlerTypes(foe, FALSE, types);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 hit = SGTacticalDamage(foe, actor, m, types, after);
++            if (hit > worst) worst = hit;
++        }
++        *incoming += worst - old;
++    }
++    return TRUE;
++}
++
+ static bool32 SGTacticalRecoveryRescue(enum BattlerId actor, enum Move heal,
+                                       const enum Type ownTypes[3], u32 incoming)
+ {
+@@ -4069,10 +4109,7 @@
+         || SGTacticalConfusionHit(actor)) return FALSE;
+     for (u32 i = 0; i < gBattlersCount; i++)
+         if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
+-    /* Roost can change type effectiveness and grounding until end-turn.
+-     * Keep the prior ordinary policy, but do not claim a new lethal-pressure
+-     * crossover for a Flying user without a complete post-Roost model. */
+-    if (heal == MOVE_ROOST && SGTacticalType(ownTypes, TYPE_FLYING)) return FALSE;
++    if (heal == MOVE_ROOST && !SGTacticalRoostPressure(actor, ownTypes, &incoming)) return FALSE;
+     u32 early = 0;
+     for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
+     {
+@@ -4113,13 +4150,11 @@
+     return speed && other >= speed && SGTacticalEffectiveSpeedAtStage(actor, after) > other;
+ }
+ 
+-static u32 SGTacticalBoostedGyroPressure(enum BattlerId actor, const enum Type ownTypes[3], u32 incoming)
++/* Evaluate the same per-foe maximum using a proposed effective speed.
++ * Never count a reduction in Electro Ball as guaranteed safety. */
++static u32 SGTacticalProspectiveGyroPressure(enum BattlerId actor, const enum Type ownTypes[3], u32 incoming, u32 speed)
+ {
+-    int stage = gBattleMons[actor].statStages[STAT_SPEED];
+-    if (stage < 0 || stage >= MAX_STAT_STAGE || incoming >= 65535) return incoming;
+-    int after = stage + (SGTacticalTrait(actor, ABILITY_SIMPLE) ? 2 : 1);
+-    if (after > MAX_STAT_STAGE) after = MAX_STAT_STAGE;
+-    u32 speed = SGTacticalEffectiveSpeedAtStage(actor, after);
++    if (!speed || incoming >= 65535) return incoming;
+     for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
+     {
+         if (!IsBattlerAlive(foe)) continue;
+@@ -4144,6 +4179,37 @@
+     return incoming;
+ }
+ 
++static u32 SGTacticalBoostedGyroPressure(enum BattlerId actor, const enum Type ownTypes[3], u32 incoming)
++{
++    int stage = gBattleMons[actor].statStages[STAT_SPEED];
++    if (stage < 0 || stage >= MAX_STAT_STAGE || incoming >= 65535) return incoming;
++    int after = stage + (SGTacticalTrait(actor, ABILITY_SIMPLE) ? 2 : 1);
++    if (after > MAX_STAT_STAGE) after = MAX_STAT_STAGE;
++    return SGTacticalProspectiveGyroPressure(actor, ownTypes, incoming, SGTacticalEffectiveSpeedAtStage(actor, after));
++}
++
++/* Tailwind's native multiplication occurs before paralysis and Swamp
++ * division; using a scaled final speed can lose integer rounding. Check
++ * each living ally, including pending and residual damage, independently. */
++static bool32 SGTacticalTailwindSafe(enum BattlerId actor)
++{
++    for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
++    {
++        if (victim != actor && (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || victim != (actor ^ 2))) continue;
++        if (!IsBattlerAlive(victim)) continue;
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 incoming = SGTacticalPressure(victim, types);
++        u32 speed = SGTacticalEffectiveSpeedWithWind(victim, gBattleMons[victim].statStages[STAT_SPEED], TRUE);
++        if (!speed || incoming >= 65535) return FALSE;
++        u32 boosted = SGTacticalProspectiveGyroPressure(victim, types, incoming, speed);
++        u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++        if (boosted > incoming && (boosted >= gBattleMons[victim].hp
++            || (pending > due && boosted + pending - due >= gBattleMons[victim].hp))) return FALSE;
++    }
++    return TRUE;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -4188,6 +4254,11 @@
+         if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
+             || gBattleMons[battler].volatiles.healBlock) return 0;
+         if (direct < foeHP && SGTacticalRecoveryRescue(battler, move, info->monTypes, incoming)) return 14500;
++        if (move == MOVE_ROOST)
++        {
++            u32 after = incoming;
++            if (SGTacticalRoostPressure(battler, info->monTypes, &after)) incoming = after;
++        }
+         if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
+         return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + maxHP / 2 ? 11000 : 9000;
+     }
+@@ -4265,7 +4336,8 @@
+     }
+     if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
+     {
+-        if ((doubles && !ally) || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)) return 0;
++        if ((doubles && !ally) || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)
++            || !SGTacticalTailwindSafe(battler)) return 0;
+         /* A team speed buff can matter against the other living enemy,
+          * even when the current scoring target is already slower. Keep
+          * the existing setup gate and avoid assuming priority is beaten. */
