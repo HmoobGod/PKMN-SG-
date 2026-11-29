@@ -1,0 +1,207 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3033,7 +3033,47 @@
+     return TRUE;
+ }
+ 
+-static struct SGTacticalThreat SGTacticalReadThreat(enum BattlerId foe, enum BattlerId victim)
++/* Enemy-only threat classifications. Charged/delayed forecasts are not
++ * eligible ordinary denial damage. Native execution remains authoritative. */
++static bool32 SGTacticalImmediateEffect(enum Move move)
++{
++    switch (GetMoveEffect(move))
++    {
++    case EFFECT_HIT: case EFFECT_RECOIL: case EFFECT_RECOIL_IF_MISS: case EFFECT_ABSORB:
++        return TRUE;
++    default: return FALSE;
++    }
++}
++
++static bool32 SGTacticalChargeEffect(enum Move move)
++{
++    return GetMoveEffect(move) == EFFECT_SOLAR_BEAM || GetMoveEffect(move) == EFFECT_TWO_TURNS_ATTACK;
++}
++
++static bool32 SGTacticalChargeReady(enum BattlerId foe, enum Move move)
++{
++    if (gBattleMons[foe].volatiles.multipleTurns && gLockedMoves[foe] == move) return TRUE;
++    if (SGTacticalTrait(foe, ABILITY_FLEXIBLE) || SGTacticalActiveHeld(foe, HOLD_EFFECT_POWER_HERB)) return TRUE;
++    u32 required = GetMoveTwoTurnAttackWeather(move);
++    if (!required) return FALSE;
++    if (SGTacticalTrait(foe, ABILITY_MEGA_SOL)) return (required & B_WEATHER_SUN_NORMAL) != 0;
++    if (SGTacticalActiveHeld(foe, HOLD_EFFECT_UTILITY_UMBRELLA)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && (SGTacticalTrait(i, ABILITY_CLOUD_NINE) || SGTacticalTrait(i, ABILITY_AIR_LOCK))) return FALSE;
++    return (gBattleWeather & required) != 0;
++}
++
++static bool32 SGTacticalThreatMove(enum BattlerId foe, enum Move move, bool32 forecast)
++{
++    if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move) || !GetMovePower(move)) return FALSE;
++    enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
++    if (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY) return FALSE;
++    if (SGTacticalImmediateEffect(move)) return TRUE;
++    if (SGTacticalChargeEffect(move)) return forecast || SGTacticalChargeReady(foe, move);
++    return forecast && GetMoveEffect(move) == EFFECT_FUTURE_SIGHT;
++}
++
++static struct SGTacticalThreat SGTacticalReadThreatMode(enum BattlerId foe, enum BattlerId victim, bool32 forecast)
+ {
+     struct SGTacticalThreat t = {0};
+     enum Type own[3], other[3];
+@@ -3042,15 +3082,16 @@
+     for (u32 i = 0; i < 3; i++)
+         if (own[i] <= TYPE_NONE || own[i] >= TYPE_STELLAR
+             || other[i] <= TYPE_NONE || other[i] >= TYPE_STELLAR) return t;
++    enum Move locked = gLockedMoves[foe];
++    bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++        && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+         enum Move m = gBattleMons[foe].moves[i];
+-        if (m == MOVE_NONE || m >= MOVES_COUNT) continue;
+-        enum MoveTarget target = GetBattlerMoveTargetType(foe, m);
+-        if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT
+-            || (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY)) continue;
++        if (!SGTacticalThreatMove(foe, m, TRUE)) continue;
+         t.known = TRUE;
+-        if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        if (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        if (!SGTacticalThreatMove(foe, m, forecast)) continue;
+         u32 hit = SGTacticalDamage(foe, victim, m, own, other);
+         if (GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL)
+         { if (hit > t.physical) t.physical = hit; }
+@@ -3060,6 +3101,39 @@
+     return t;
+ }
+ 
++static struct SGTacticalThreat SGTacticalReadThreat(enum BattlerId foe, enum BattlerId victim)
++{
++    return SGTacticalReadThreatMode(foe, victim, FALSE);
++}
++
++/* Native end-turn counter: a pending hit cannot be canceled by denying or
++ * KOing the current opponent. If its original party member is no longer in
++ * this slot, use conservative HP-sized pressure rather than the wrong stats.
++ * This is not an exact Future Sight calculator and does not assume Protect. */
++static u32 SGTacticalPendingDamageWithin(enum BattlerId victim, u32 turns)
++{
++    if (!gBattleStruct || !gBattleStruct->futureSight[victim].counter
++        || gBattleStruct->futureSight[victim].counter > turns) return 0;
++    enum Move move = gBattleStruct->futureSight[victim].move;
++    enum BattlerId source = gBattleStruct->futureSight[victim].battlerIndex;
++    if (move <= MOVE_NONE || move >= MOVES_COUNT || GetMoveEffect(move) != EFFECT_FUTURE_SIGHT) return 0;
++    if (source >= gBattlersCount || !IsBattlerAlive(source)
++        || gBattlerPartyIndexes[source] != gBattleStruct->futureSight[victim].partyIndex)
++        return gBattleMons[victim].hp;
++    enum Type own[3], other[3];
++    GetBattlerTypes(source, FALSE, own);
++    GetBattlerTypes(victim, FALSE, other);
++    for (u32 i = 0; i < 3; i++)
++        if (own[i] <= TYPE_NONE || own[i] >= TYPE_STELLAR
++            || other[i] <= TYPE_NONE || other[i] >= TYPE_STELLAR) return gBattleMons[victim].hp;
++    return SGTacticalDamage(source, victim, move, own, other);
++}
++
++static u32 SGTacticalPendingDamage(enum BattlerId victim)
++{
++    return SGTacticalPendingDamageWithin(victim, 1);
++}
++
+ static u32 SGTacticalEffectiveSpeed(enum BattlerId actor)
+ {
+     u32 speed = SGTacticalStat(actor, STAT_SPEED);
+@@ -3094,7 +3168,7 @@
+                                  enum Move move, u32 *percent)
+ {
+     enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+-    if (IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT
++    if (IsBattleMoveStatus(move) || !SGTacticalImmediateEffect(move)
+         || (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY)) return FALSE;
+     enum Type foeTypes[3];
+     GetBattlerTypes(foe, FALSE, foeTypes);
+@@ -3227,7 +3301,7 @@
+         default: return value;
+         }
+     }
+-    if (IsBattleMoveStatus(committed)) return value;
++    if (IsBattleMoveStatus(committed) || !SGTacticalImmediateEffect(committed)) return value;
+     enum MoveTarget kind = GetBattlerMoveTargetType(foe, committed);
+     if (kind != TARGET_BOTH && kind != TARGET_FOES_AND_ALLY
+         && (kind != TARGET_SELECTED || GetBattlerSide(target) != GetBattlerSide(actor))) return value;
+@@ -3531,12 +3605,11 @@
+     return score;
+ }
+ 
+-/* Upper estimate from the foes' current direct-hit move data, not a prediction
+- * of their chosen actions. Ignore unusual effects; require a useful follow-up
+- * and avoid setup when the estimated incoming pressure is too high. */
++/* Estimated immediate threat plus imminent pending damage, not a prediction
++ * of chosen actions. Forecast-only charges do not count as immediate hits. */
+ static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3])
+ {
+-    u32 sum = 0;
++    u32 sum = SGTacticalPendingDamage(battler);
+     for (u32 i = 0; i < 3; i++)
+         if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
+     for (enum BattlerId foe = 1; foe < 4 && foe < gBattlersCount; foe += 2)
+@@ -3544,20 +3617,10 @@
+         if (!IsBattlerAlive(foe)) continue;
+         enum Type types[3];
+         GetBattlerTypes(foe, FALSE, types);
+-        for (u32 i = 0; i < ARRAY_COUNT(types); i++)
++        for (u32 i = 0; i < 3; i++)
+             if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return 65535;
+-        u32 best = 0;
+-        for (u32 i = 0; i < MAX_MON_MOVES; i++)
+-        {
+-            enum Move move = gBattleMons[foe].moves[i];
+-            if (!SGTacticalEnemyMoveAvailable(foe, i)
+-                || IsBattleMoveStatus(move) || GetMoveEffect(move) != EFFECT_HIT) continue;
+-            enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+-            if (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY) continue;
+-            u32 damage = SGTacticalDamage(foe, battler, move, types, ownTypes);
+-            if (damage > best) best = damage;
+-        }
+-        sum += best;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, battler);
++        sum += t.physical > t.special ? t.physical : t.special;
+     }
+     return sum;
+ }
+@@ -3635,7 +3698,8 @@
+     {
+         /* Never stall alone or protect twice in a row. The partner must already
+          * have a credible attack that can remove a threatening foe. */
+-        if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP) return 0;
++        if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP
++            || SGTacticalPendingDamage(battler)) return 0;
+         return 10000;
+     }
+     if (!durable || partnerHit >= foeHP) return 0;
+@@ -3674,6 +3738,10 @@
+             || (ally && SGTacticalSpeedFlip(partner, foe, 2, 1)) ? 6500 : 0;
+     }
+     if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
++    /* Do not spend a turn boosting if a sampled pending attack plus the
++     * ordinary incoming estimate may already exhaust the user's HP. */
++    if (gBattleStruct && gBattleStruct->futureSight[battler].counter > 1
++        && SGTacticalPendingDamageWithin(battler, 3) + incoming >= hp) return 0;
+     if (move == MOVE_SWORDS_DANCE && effect == EFFECT_ATTACK_UP_2 && physical > special
+         && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE) return 6400 + SGTacticalSetupBonus(battler, STAT_ATK, 2, physical, foeHP, incoming);
+     if (move == MOVE_CALM_MIND && effect == EFFECT_CALM_MIND && special > physical
+@@ -3697,6 +3765,14 @@
+         if (foeTypes[i] >= TYPE_STELLAR || foeTypes[i] == TYPE_NONE)
+             return 0;
+     u32 danger = SGTacticalPartnerDanger(battler, foe);
++    if ((gBattleTypeFlags & BATTLE_TYPE_DOUBLE) && gBattlersCount == 4 && IsBattlerAlive(battler ^ 2))
++    {
++        struct SGTacticalThreat forecast = SGTacticalReadThreatMode(foe, battler ^ 2, TRUE);
++        u32 hit = forecast.physical > forecast.special ? forecast.physical : forecast.special;
++        u32 hp = gBattleMons[battler ^ 2].hp;
++        u32 later = hit >= hp ? 50 : hit * 50 / hp;
++        if (later > danger) danger = later;
++    }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+         enum Move move = info->moves[i];
