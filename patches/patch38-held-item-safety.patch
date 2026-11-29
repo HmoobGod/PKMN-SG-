@@ -1,0 +1,18 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2817,9 +2817,13 @@
+ 
+ static bool32 SGTacticalHeld(enum BattlerId battler, enum HoldEffect effect)
+ {
+-    for (u32 i = 0; i < ARRAY_COUNT(gBattleMons[battler].items); i++)
+-        if (GetItemHoldEffect(gBattleMons[battler].items[i]) == effect)
++    // The backing array includes reserved slots; only gameplay-active slots hold items.
++    for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++    {
++        u32 item = gBattleMons[battler].items[i];
++        if (item < ITEMS_COUNT && GetItemHoldEffect(item) == effect)
+             return TRUE;
++    }
+     return FALSE;
+ }
+ 
