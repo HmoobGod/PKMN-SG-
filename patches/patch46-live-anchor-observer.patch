@@ -1,0 +1,36 @@
+--- ../parent-host/tactical_audit32.py	2026-11-29 07:16:14.790336403 +0000
++++ tactical_audit32.py	2026-11-29 07:40:08.587147956 +0000
+@@ -4,8 +4,8 @@
+ """
+ import argparse,hashlib,json,struct
+ from pathlib import Path
+-ROM_SHA='0dfcb9a2b55756ea3f87ca983e277e11b85f4767c02ce36f2b8130891de14765'
+-MOVE_BASE=0x79d824; MOVE_SIZE=72; MOVE_COUNT=936
++ROM_SHA='de5f7265072ef6af69aae20bf6bc767bc968b2c62e18ff042d944dd9baeb4a65'
++MOVE_BASE=0x79d8a4; MOVE_SIZE=72; MOVE_COUNT=936
+ SUPPORT={14:'Swords Dance',347:'Calm Mind',349:'Dragon Dance',105:'Recover',355:'Roost',115:'Reflect',113:'Light Screen',366:'Tailwind',182:'Protect',270:'Helping Hand'}
+ STATUS={47:7,79:7,95:7,142:7,147:7,86:64,137:64,78:64,261:16,92:128,77:8}
+ DENIAL={50:(63,109,3,10,117,4,3),227:(67,110,5,10,117,7,3),269:(134,None,0,0,127,0,3)}
+@@ -75,7 +75,12 @@
+  else:
+   need(target in (1,3) and after['positions'][target] in (1,3) and after['controllers'][target]==3,'opponent target')
+   spread43=after['count']==4 and move==157 and kind==6 and cat!=2 and effect==1
+-  if spread43:need(after['positions'][target]==1 and all(alive(after,i) for i in (1,3)) and all(alive(before,i) for i in (1,3)),'Rock Slide two-live-foe native anchor')
++  if spread43:
++   # Patch45 native anchor: left if alive, otherwise the living right foe.
++   for snapshot in (before,after):
++    anchor=snapshot['positions'].index(1)
++    if not alive(snapshot,anchor):anchor ^= 2
++    need(target==anchor and alive(snapshot,anchor),'Rock Slide live native anchor')
+   need(kind==1 or spread43 or (after['count']==2 and kind==6 and cat!=2 and move in SPREAD),'opponent target metadata')
+   need((cat==2 and move in (set(STATUS)|set(DEBUFF)|set(DENIAL)|{109})) or (cat!=2 and (effect==1 or (move==252 and effect==119))), 'supported tactical move family')
+  if move in DENIAL:need((effect,kind,cat)==(DENIAL[move][0],1,2),'denial metadata')
+@@ -112,7 +117,7 @@
+  return out
+ 
+ def audit(lines,rom):
+- need(hashlib.sha256(rom).hexdigest()==ROM_SHA,'exact Patch43 ROM identity');rows=[];events=[];debits=[];effects=[];prev=None;pending={};gaps=0;nonneutral=0;manual=[]
++ need(hashlib.sha256(rom).hexdigest()==ROM_SHA,'exact Patch46 ROM identity');rows=[];events=[];debits=[];effects=[];prev=None;pending={};gaps=0;nonneutral=0;manual=[]
+  for l in lines:
+   if l.startswith(('MANUAL_HOLD','MANUAL_REPLACEMENT_HOLD')):manual.append(l)
+   if not l.startswith('X32 '):continue
