@@ -1,0 +1,92 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4386,6 +4386,80 @@
+     return foe == anchor;
+ }
+ 
++/* Patch50: give a timely modeled KO or legal Fake Out additional value
++ * only when removing that opponent's immediate maximum damage crosses
++ * a living ally's survival threshold. Keep pending/residual pressure.
++ * Reuse the native-derived order model: uncertain order never earns this
++ * rescue bonus. This is a scoring preference, not a promised outcome. */
++static bool32 SGTacticalBeforeThreats(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!IsBattlerAlive(actor) || !IsBattlerAlive(foe)
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || gBattleMons[actor].volatiles.confusionTurns) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    bool32 known = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++        known = TRUE;
++        if (SGTacticalRecoveryEarly(actor, foe, move, m)) return FALSE;
++    }
++    if (!known) return FALSE;
++    /* The other foe may prevent the proposed action before it happens. */
++    enum BattlerId other = foe ^ 2;
++    if (IsBattlerAlive(other))
++    {
++        enum Type own[3], enemy[3];
++        GetBattlerTypes(actor, FALSE, own);
++        GetBattlerTypes(other, FALSE, enemy);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[other].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(other, i) || !SGTacticalThreatMove(other, m, FALSE)) continue;
++            if (SGTacticalRecoveryEarly(actor, other, move, m)
++                && SGTacticalDamage(other, actor, m, enemy, own) >= gBattleMons[actor].hp) return FALSE;
++        }
++    }
++    return TRUE;
++}
++
++static u32 SGTacticalTeamRescueBonus(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                    u32 low, bool32 fakeOut, const struct SGTacticalPlan *plan)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(foe ^ 2) || !IsBattlerAlive(actor ^ 2) || !low
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || SGTacticalAccuracy(actor, foe, move) != 100
++        || !SGTacticalBeforeThreats(actor, foe, move)
++        || gBattleMons[foe].volatiles.substitute || GetActiveGimmick(foe) == GIMMICK_DYNAMAX) return 0;
++    enum BattlerId partner = actor ^ 2;
++    u32 partnerHit = SGTacticalPartnerHit(actor, foe, plan);
++    if (partnerHit && !SGTacticalBeforeThreats(partner, foe, plan->move)) partnerHit = 0;
++    if (partnerHit >= gBattleMons[foe].hp) return 0; /* already covered */
++    bool32 denial = fakeOut && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS)
++        && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST) && !SGTacticalTrait(actor, ABILITY_SHEER_FORCE)
++        && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK);
++    bool32 ko = low + partnerHit >= gBattleMons[foe].hp
++        && !SGTacticalTrait(foe, ABILITY_STURDY) && !SGTacticalTrait(foe, ABILITY_DISGUISE)
++        && !SGTacticalTrait(foe, ABILITY_ICE_FACE) && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH)
++        && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
++    if (!ko && !denial) return 0;
++    u32 bonus = 0;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        if (hit && pressure < 65535 && pressure >= hp && pressure >= hit && pressure - hit < hp)
++            bonus += 8000;
++    }
++    return bonus;
++}
++
+ static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
+ {
+@@ -4447,6 +4521,8 @@
+         score = SGTacticalSurvivalScore(score, danger);
+         if (!spread) score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
++        if (!single && !spread && score)
++            score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
+         // Pending and self-hit pressure are not removed by choosing a KO.
+         // If contact/recoil consumes the remaining reserve, prefer a safe move.
+         u32 reserve = SGTacticalResidualCost(battler) + SGTacticalPendingDamage(battler)
