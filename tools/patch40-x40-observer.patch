@@ -1,0 +1,79 @@
+--- a/host/tactical32.h
++++ b/host/tactical32.h
+@@ -1,6 +1,6 @@
+ #ifndef TACTICAL32_H
+ #define TACTICAL32_H
+-/* Exact Patch37 ELF pins. Pure observer, no guest writes or extra frames.
++/* Exact Patch40 ELF pins. Pure observer, no guest writes or extra frames.
+  * Preserve old B/R/E trace ABI; X32 is an independent full frame sample. */
+ static bool tactical32_capture(void){
+  uint32_t flags=r32(0x02001ab4),res=r32(0x02001c6c);unsigned count=r8(0x02001ab8);
+@@ -19,6 +19,10 @@
+  if(bs>=0x02000000 && bs<=0x02040000-1116 && guest(bs,1116)){
+   printf("X37 %lu %08x %08x %u %08x %08x %08x ",frame,bs,r32(0x03002e64),r16(0x02001e3c),r32(0x02001bd4),r32(0x02001d1c),r32(bs+240));
+   print_hex_bytes(guest(bs+313,4),4);putchar(' ');print_hex_bytes(guest(0x02001d14,8),8);putchar(' ');print_hex_bytes(guest(0x02001df8,8),8);puts("");
++  /* Exact linked FutureSight layout: BattleStruct+208, four 4-byte entries.
++   * Locked move IDs are four u16 at the verified gLockedMoves symbol. */
++  const unsigned char *locked=guest(0x02001e24,8),*pending=guest(bs+208,16);
++  if(locked&&pending){printf("X40 %lu ",frame);print_hex_bytes(locked,8);putchar(' ');print_hex_bytes(pending,16);puts("");}
+  }
+  return true;
+ }
+--- a/host/test_x37_capture.c
++++ b/host/test_x37_capture.c
+@@ -3,6 +3,7 @@
+ #undef main
+ int main(void){
+  setup_battle();put32(0x02001abc,0x02022000);put32(0x03002e64,0x08093f49);put32(0x02001e3c,0x42);put32(0x02001bd4,0x04050304);put32(0x02001d1c,0x00000000);put32(0x02022000+240,0x01000100);put32(0x02022000+313,0x03020100);put32(0x02001d14,0x0032005c);put32(0x02001df8,0x00e30032);
++ put32(0x02001e24,0x004c00f8);put32(0x02022000+208,0x240100f8);
+  unsigned char before[sizeof ew],ibefore[sizeof iw];memcpy(before,ew,sizeof ew);memcpy(ibefore,iw,sizeof iw);
+  assert(tactical32_capture());assert(!memcmp(before,ew,sizeof ew));assert(!memcmp(ibefore,iw,sizeof iw));assert(!ran&&!nonzero);
+  put32(0x02001abc,0x0203ffff);assert(tactical32_capture());
+--- a/host/audit_x40.py
++++ b/host/audit_x40.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++"""Read-only sampled lock/pending evidence. No inference of selected/executed action."""
++import json,struct,sys
++from pathlib import Path
++
++def decode_x40(line):
++    q=line.split()
++    if len(q)!=4 or q[0]!='X40':raise ValueError('X40 grammar')
++    f=int(q[1]); l=bytes.fromhex(q[2]); p=bytes.fromhex(q[3])
++    if f<0 or len(l)!=8 or len(p)!=16:raise ValueError('X40 size/frame')
++    return {'frame':f,'locked':list(struct.unpack('<4H',l)), 'pending':[{'move':m,'counter':v&1023,'source':(v>>10)&7,'party':v>>13} for m,v in struct.iter_unpack('<HH',p)]}
++
++def audit_x40(lines):
++    frames=set(); rows=[]
++    for l in lines:
++        if l.startswith('X32 '):frames.add(int(l.split()[1]))
++        if l.startswith('X40 '):
++            r=decode_x40(l)
++            if r['frame'] not in frames or (rows and r['frame']<=rows[-1]['frame']):raise ValueError('X40 missing X32/duplicate/out-of-order')
++            rows.append(r)
++    transitions=[]; prev=None
++    for r in rows:
++        state=(r['locked'],r['pending'])
++        if state!=prev:transitions.append(r);prev=state
++    return {'samples':len(rows),'pending_samples':sum(any(p['counter'] for p in r['pending']) for r in rows),'due_samples':sum(any(p['counter']==1 for p in r['pending']) for r in rows),'changes':transitions,'interpretation':'raw samples only; lock may be stale; pending source/party must be checked; no causality or turn-order claim'}
++if __name__=='__main__':print(json.dumps(audit_x40(Path(sys.argv[1]).read_text().splitlines()),indent=2))
+--- a/host/test_x40.py
++++ b/host/test_x40.py
+@@ -0,0 +1,16 @@
++from pathlib import Path
++import sys
++from audit_x40 import audit_x40,decode_x40
++lines=Path(sys.argv[1]).read_text().splitlines()
++x=[l for l in lines if l.startswith('X40 ')]; assert len(x)==1
++r=decode_x40(x[0]);assert r['locked']==[248,76,0,0];assert r['pending'][0]=={'move':248,'counter':1,'source':1,'party':1};assert all(p['counter']==0 for p in r['pending'][1:])
++a=audit_x40(lines);assert (a['samples'],a['pending_samples'],a['due_samples'])==(1,1,1)
++for bad in [x[0]+' extra',x[0][:-2],x[0].replace('X40 0','X40 -1')]:
++    try:decode_x40(bad)
++    except ValueError:pass
++    else:raise AssertionError('bad X40 accepted')
++for bad in [[x[0]],lines+[x[0]]]:
++    try:audit_x40(bad)
++    except ValueError:pass
++    else:raise AssertionError('bad context accepted')
++print('PASS X40 pending/locked raw layout, read-only bridge fixture and malformed/context rejection')
