@@ -1,0 +1,88 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2436,6 +2436,27 @@
+ }
+ 
+ #if SG_RECONSTRUCTION_OWNED_FAINT_NOTICE_ENABLED
++/* A delayed hit keeps its original source identity in the native FutureSight
++ * record, even when that opposing slot has since been replaced or fainted.
++ * Only the already-running end-turn Future Sight faint notice can use it. */
++static bool32 SGDelayedOwnedFaintSource(enum BattlerId fainted, enum BattlerId actor)
++{
++    if ((fainted != 0 && fainted != 2) || (actor != 1 && actor != 3)
++        || gBattleStruct->eventState.endTurn != ENDTURN_FUTURE_SIGHT
++        || gCurrentMove != MOVE_FUTURE_SIGHT || gBattlerTarget != fainted
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.newAndRepeatedKeys)
++        return FALSE;
++    const struct FutureSight *future = &gBattleStruct->futureSight[fainted];
++    if (future->counter != 0 || future->move != gCurrentMove
++        || future->battlerIndex != actor || future->partyIndex >= PARTY_SIZE
++        || GetMonData(&gEnemyParty[future->partyIndex], MON_DATA_SPECIES) == SPECIES_NONE
++        || IsMonShiny(&gEnemyParty[future->partyIndex]))
++        return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[actor];
++    return buffer[0] == CONTROLLER_PRINTSTRING
++        && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
+ /* Independent narrow witness. Never relax the shared live-player context,
+  * issue a command, or retain permission after native party choice. */
+ bool32 SGReconstructionOwnedFaintNoticeScope(void)
+@@ -2452,8 +2473,9 @@
+         || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
+         || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing)
+         return FALSE;
+-    /* Residual end-turn faint script: the printer actor is the live
+-     * opposing attacker, NOT the owned victim. Never extend other notices. */
++    /* Residual end-turn faint script: the printer actor is the opposing
++     * source slot, not the owned victim. Only exact native Future Sight
++     * provenance may substitute for the old live-source witness. */
+     if (gBattleTurnCounter != sSGDoubleNotice.turn
+         || gBattleMainFunc == RunBattleScriptCommands_PopCallbacksStack)
+     {
+@@ -2462,9 +2484,10 @@
+         if (gBattleTurnCounter == 0 || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
+             || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
+             || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
+-            || (actor != 1 && actor != 3) || !IsBattlerAlive(actor)
++            || (actor != 1 && actor != 3)
+             || (gAbsentBattlerFlags & (1u << actor))
+-            || gBattlerPartyIndexes[actor] != sSGDoubleNotice.party[actor]
++            || ((!IsBattlerAlive(actor) || gBattlerPartyIndexes[actor] != sSGDoubleNotice.party[actor])
++                && !SGDelayedOwnedFaintSource(fainted, actor))
+             || gBattleScripting.battler != fainted
+             || gBattleControllerExecFlags != (1u << actor)
+             || gBattleCommunication[MSG_DISPLAY] != 1 || gMain.heldKeys || gMain.newKeys)
+@@ -3774,6 +3797,22 @@
+     return SGTacticalPlainRange(partner, foe, plan->move, types).low;
+ }
+ 
++/* A spread attack can keep its surviving target contribution if the
++ * faster, receipt-backed partner is modeled to KO one foe first. The
++ * original target remains native; never assume that the KO is certain. */
++static u32 SGTacticalSpreadContribution(enum BattlerId actor, enum BattlerId foe,
++                                       enum Move move, u32 score, const struct SGTacticalPlan *plan)
++{
++    if (!score || !plan || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++        || SGTacticalPartnerHit(actor, foe, plan) < gBattleMons[foe].hp)
++        return score;
++    enum BattlerId partner = actor ^ 2;
++    s32 p = GetMovePriority(plan->move), a = GetMovePriority(move);
++    if (p > a || (p == a && SGTacticalEffectiveSpeed(partner) > SGTacticalEffectiveSpeed(actor)))
++        return score >= 4 ? score / 4 : 1;
++    return score;
++}
++
+ /* Only a same-turn, receipt-backed partner choice may influence scoring.
+  * A projected KO is not guaranteed: penalize redundant damage, never forbid it. */
+ static u32 SGTacticalCoordinate(enum BattlerId battler, enum BattlerId foe,
+@@ -4106,7 +4145,8 @@
+             /* One Life Orb cost per move, no contact. Forecast only; Wide
+              * Guard and other execution-time effects remain native. */
+             if (r.high > damage) damage = r.high;
+-            score += extra / 2;
++            score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
++            score += SGTacticalSpreadContribution(battler, other, move, extra, plan) / 2;
+             if (score > 20000) score = 20000;
+         }
+         score = SGTacticalSurvivalScore(score, danger);
