@@ -1,0 +1,43 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2452,6 +2452,14 @@
+         || GetMonData(&gEnemyParty[future->partyIndex], MON_DATA_SPECIES) == SPECIES_NONE
+         || IsMonShiny(&gEnemyParty[future->partyIndex]))
+         return FALSE;
++    /* Patch46: an absent source is admissible only for the original
++     * fainted opposing party member, not an unrelated empty slot. The
++     * outer printer still requires the exact pending native callback. */
++    if ((gAbsentBattlerFlags & (1u << actor))
++        && (gBattleMons[actor].hp != 0
++            || gBattlerPartyIndexes[actor] != future->partyIndex
++            || GetActiveGimmick(actor) != GIMMICK_NONE))
++        return FALSE;
+     const u8 *buffer = gBattleResources->bufferA[actor];
+     return buffer[0] == CONTROLLER_PRINTSTRING
+         && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
+@@ -2485,7 +2493,6 @@
+             || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
+             || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
+             || (actor != 1 && actor != 3)
+-            || (gAbsentBattlerFlags & (1u << actor))
+             || ((!IsBattlerAlive(actor) || gBattlerPartyIndexes[actor] != sSGDoubleNotice.party[actor])
+                 && !SGDelayedOwnedFaintSource(fainted, actor))
+             || gBattleScripting.battler != fainted
+@@ -4065,8 +4072,15 @@
+     if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
+     {
+         if ((doubles && !ally) || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)) return 0;
+-        return SGTacticalSpeedFlip(battler, foe, 2, 1)
+-            || (ally && SGTacticalSpeedFlip(partner, foe, 2, 1)) ? 6500 : 0;
++        /* A team speed buff can matter against the other living enemy,
++         * even when the current scoring target is already slower. Keep
++         * the existing setup gate and avoid assuming priority is beaten. */
++        if (SGTacticalSpeedFlip(battler, foe, 2, 1)
++            || (ally && SGTacticalSpeedFlip(partner, foe, 2, 1))) return 6500;
++        if (ally && IsBattlerAlive(foe ^ 2) && !SGTacticalFoePositivePriority(foe ^ 2)
++            && (SGTacticalSpeedFlip(battler, foe ^ 2, 2, 1)
++                || SGTacticalSpeedFlip(partner, foe ^ 2, 2, 1))) return 6500;
++        return 0;
+     }
+     if (SGTacticalTrait(battler, ABILITY_CONTRARY)) return 0;
+     if ((move == MOVE_SWORDS_DANCE || move == MOVE_DRAGON_DANCE)
