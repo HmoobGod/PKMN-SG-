@@ -1,0 +1,46 @@
+--- a/host/tactical_audit32.py
++++ b/host/tactical_audit32.py
+@@ -74,7 +74,9 @@
+   need((after['count']==4 and target==b^2 and owned(after,target)) if move==270 else (target==b and (move!=182 or after['count']==4)),'support target')
+  else:
+   need(target in (1,3) and after['positions'][target] in (1,3) and after['controllers'][target]==3,'opponent target')
+-  need(kind==1 or (after['count']==2 and kind==6 and cat!=2 and move in SPREAD),'opponent target metadata')
++  spread43=after['count']==4 and move==157 and kind==6 and cat!=2 and effect==1
++  if spread43:need(after['positions'][target]==1 and all(alive(after,i) for i in (1,3)) and all(alive(before,i) for i in (1,3)),'Rock Slide two-live-foe native anchor')
++  need(kind==1 or spread43 or (after['count']==2 and kind==6 and cat!=2 and move in SPREAD),'opponent target metadata')
+   need((cat==2 and move in (set(STATUS)|set(DEBUFF)|set(DENIAL)|{109})) or (cat!=2 and (effect==1 or (move==252 and effect==119))), 'supported tactical move family')
+  if move in DENIAL:need((effect,kind,cat)==(DENIAL[move][0],1,2),'denial metadata')
+  prior=None
+@@ -110,7 +112,7 @@
+  return out
+ 
+ def audit(lines,rom):
+- need(hashlib.sha256(rom).hexdigest()==ROM_SHA,'exact Patch37 ROM identity');rows=[];events=[];debits=[];effects=[];prev=None;pending={};gaps=0;nonneutral=0;manual=[]
++ need(hashlib.sha256(rom).hexdigest()==ROM_SHA,'exact Patch43 ROM identity');rows=[];events=[];debits=[];effects=[];prev=None;pending={};gaps=0;nonneutral=0;manual=[]
+  for l in lines:
+   if l.startswith(('MANUAL_HOLD','MANUAL_REPLACEMENT_HOLD')):manual.append(l)
+   if not l.startswith('X32 '):continue
+--- a/host/test_tactical_capture32.c
++++ b/host/test_tactical_capture32.c
+@@ -11,8 +11,8 @@
+  frame=100;unsigned char save[sizeof ew];memcpy(save,ew,sizeof ew);assert(tactical32_capture());assert(!memcmp(save,ew,sizeof ew));
+  memset(ew+r-0x02000000,0,count==4?60:56);put8(r+z,4);put32(0x02020810+512*actor,0x0a20|(target<<24));put8(0x020024b8,1);
+  if(count==4){uint32_t n=0x020023f4;put32(n,0x02020000);put16(n+4,4);put32(n+6,0x01010000);put8(n+10,1u<<actor);put16(n+12+actor,move);put8(n+16+actor/2,target);put8(n+18+actor/2,15);}
+- frame++;assert(tactical32_capture());put8(m+37,9);put8(0x02001b3c,actor);put8(0x02001e3a,target);put16(0x02001e4c,move);uint32_t t=0x02001ecc+152*target;if(move==14)put8(t+25,8);else if(move==105)put16(t+42,90);else if(move==92)put32(t+84,128);else if(move==366)put32(0x02001dd0,16);else if(move==325)put16(t+42,10);else if(move==50){put8(t+109,8);put8(t+117,0x40);}else if(move==227){put8(t+110,32);put8(t+118,2);}else if(move==269)put8(t+127,4);else if(move==109)put8(t+88,3);else if(move==349)put8(t+25,7);
++ frame++;assert(tactical32_capture());put8(m+37,9);put8(0x02001b3c,actor);put8(0x02001e3a,target);put16(0x02001e4c,move);uint32_t t=0x02001ecc+152*target;if(move==14)put8(t+25,8);else if(move==105)put16(t+42,90);else if(move==92)put32(t+84,128);else if(move==366)put32(0x02001dd0,16);else if(move==325||move==157)put16(t+42,10);else if(move==50){put8(t+109,8);put8(t+117,0x40);}else if(move==227){put8(t+110,32);put8(t+118,2);}else if(move==269)put8(t+127,4);else if(move==109)put8(t+88,3);else if(move==349)put8(t+25,7);
+  frame++;assert(tactical32_capture());if(move==349){put8(t+27,7);frame++;assert(tactical32_capture());}
+ }
+ int main(void){setup();assert(!tactical32_capture());setup_battle();put32(0x02001c6c,0x0203ffff);assert(!tactical32_capture());setup_battle();put32(0x02001ab4,0x100);assert(!tactical32_capture());
+- fixture(2,0,0,14);fixture(2,0,0,105);fixture(2,0,1,92);fixture(4,2,0,270);fixture(4,0,0,366);fixture(4,0,3,325);fixture(2,0,1,50);fixture(2,0,1,227);fixture(2,0,1,269);fixture(2,0,1,109);fixture(4,2,2,349);return 0;}
++ fixture(2,0,0,14);fixture(2,0,0,105);fixture(2,0,1,92);fixture(4,2,0,270);fixture(4,0,0,366);fixture(4,0,3,325);fixture(2,0,1,50);fixture(2,0,1,227);fixture(2,0,1,269);fixture(2,0,1,109);fixture(4,2,2,349);fixture(4,0,1,157);return 0;}
+--- a/host/test_tactical_audit32.py
++++ b/host/test_tactical_audit32.py
+@@ -42,4 +42,7 @@
+  z=deepcopy(c);z['current']=1;ck(effect_delta(b,z,event)==[])
+  z=deepcopy(c);z['mons']=b['mons'];ck(effect_delta(b,z,event)==[])
+ r=audit(lines[30:34],rom);ck(len(r['responses'])==1);ck([e['effect'] for e in r['effect_candidates']]==['stat-stage-increase:1','stat-stage-increase:3']);ck(len(r['pp_debits'])==1)
+-print(f'PASS {n} tactical cross-language audit assertions; eleven synthetic scenarios, no gameplay')
++# Patch43 Rock Slide: same native response, one PP debit, primary-target effect only.
++r=audit(lines[34:37],rom);ck(len(r['responses'])==1);ck(r['responses'][0]['move']==157 and r['responses'][0]['target']==1);ck(len(r['pp_debits'])==1);ck([e['effect'] for e in r['effect_candidates']]==['target-HP-decrease'])
++a,b,c=map(decode,lines[34:37]);z=deepcopy(b);edit(z,'ret',0,3,3);reject(lambda:response(a,z,0,rom));z=deepcopy(b);z['absent']=8;reject(lambda:response(a,z,0,rom))
++print(f'PASS {n} tactical cross-language audit assertions; twelve synthetic scenarios, no gameplay')
