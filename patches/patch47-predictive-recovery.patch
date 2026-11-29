@@ -1,0 +1,110 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3960,6 +3960,78 @@
+     return boosted * 2 >= foeHP && boosted * 2 > hit * 3 ? 1800 : 0;
+ }
+ 
++/* Native ShouldRecover compares healing capacity and action order. Reuse
++ * its half-max HP arithmetic, but not mutable enemy AI prediction state.
++ * For an emergency recovery, take the maximum early and total hit from
++ * each foe, not the sum of all its alternative moves. Ties and uncertain
++ * priority are treated as before recovery. Pending damage stays end-turn. */
++static bool32 SGTacticalRecoveryEarly(enum BattlerId actor, enum BattlerId foe,
++                                       enum Move heal, enum Move attack)
++{
++    if (SGTacticalTrait(foe, ABILITY_QUICK_DRAW) || SGTacticalHeld(foe, HOLD_EFFECT_QUICK_CLAW)
++        || SGTacticalHeld(foe, HOLD_EFFECT_CUSTAP_BERRY) || SGTacticalTrait(actor, ABILITY_STALL)
++        || SGTacticalTrait(actor, ABILITY_IMMOVABLE) || SGTacticalHeld(actor, HOLD_EFFECT_LAGGING_TAIL)) return TRUE;
++    /* Native special priority abilities may alter the base order. Do not
++     * rely on a possibly suppressed priority boost for our own healing. */
++    if (SGTacticalTrait(foe, ABILITY_GALE_WINGS) || SGTacticalTrait(foe, ABILITY_TRIAGE)
++        || SGTacticalTrait(foe, ABILITY_MANEUVERABILITY) || SGTacticalTrait(foe, ABILITY_REACTIVE)
++        || SGTacticalTrait(foe, ABILITY_STYGIAN) || SGTacticalTrait(foe, ABILITY_NINE_LIVES)) return TRUE;
++    if (gBattleMons[foe].hp == gBattleMons[foe].maxHP
++        && (SGTacticalTrait(foe, ABILITY_READY_STANCE) || SGTacticalTrait(foe, ABILITY_FIRST_STRIKE)
++        || SGTacticalTrait(foe, ABILITY_TOXIC_REFLEX) || SGTacticalTrait(foe, ABILITY_EARTHEN_RUSH)
++        || SGTacticalTrait(foe, ABILITY_STONE_SENTINEL) || SGTacticalTrait(foe, ABILITY_SWARM_INSTINCT)
++        || SGTacticalTrait(foe, ABILITY_PHANTOM_STEP) || SGTacticalTrait(foe, ABILITY_QUICK_FORGE)
++        || SGTacticalTrait(foe, ABILITY_FLAME_RUSH) || SGTacticalTrait(foe, ABILITY_TIDAL_REFLEX)
++        || SGTacticalTrait(foe, ABILITY_VERDANT_GALE) || SGTacticalTrait(foe, ABILITY_STATIC_BURST)
++        || SGTacticalTrait(foe, ABILITY_THINK_AHEAD) || SGTacticalTrait(foe, ABILITY_FROST_SNAP)
++        || SGTacticalTrait(foe, ABILITY_DRACONIC_REFLEX) || SGTacticalTrait(foe, ABILITY_NIGHT_STALKER)
++        || SGTacticalTrait(foe, ABILITY_FAIRY_BLINK))) return TRUE;
++    s32 a = GetMovePriority(heal), b = GetMovePriority(attack);
++    if (a != b) return b > a;
++    u32 own = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
++    return !own || !other || ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) ? other <= own : other >= own);
++}
++
++static bool32 SGTacticalRecoveryRescue(enum BattlerId actor, enum Move heal,
++                                      const enum Type ownTypes[3], u32 incoming)
++{
++    u32 hp = gBattleMons[actor].hp, maxHP = gBattleMons[actor].maxHP;
++    if (!hp || hp >= maxHP || incoming < hp || incoming >= 65535
++        || GetActiveGimmick(actor) == GIMMICK_DYNAMAX
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    /* Roost can change type effectiveness and grounding until end-turn.
++     * Keep the prior ordinary policy, but do not claim a new lethal-pressure
++     * crossover for a Flying user without a complete post-Roost model. */
++    if (heal == MOVE_ROOST && SGTacticalType(ownTypes, TYPE_FLYING)) return FALSE;
++    u32 early = 0;
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        enum Type types[3];
++        GetBattlerTypes(foe, FALSE, types);
++        u32 worst = 0;
++        enum Move locked = gLockedMoves[foe];
++        bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++            && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
++                || !SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalRecoveryEarly(actor, foe, heal, m)) continue;
++            u32 hit = SGTacticalDamage(foe, actor, m, types, ownTypes);
++            if (hit > worst) worst = hit;
++        }
++        early += worst;
++    }
++    if (early >= hp) return FALSE;
++    u32 healed = hp + maxHP / 2;
++    if (healed > maxHP) healed = maxHP;
++    return healed > incoming;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -4002,8 +4074,9 @@
+     if ((move == MOVE_RECOVER && effect == EFFECT_RESTORE_HP) || (move == MOVE_ROOST && effect == EFFECT_ROOST))
+     {
+         if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
+-            || gBattleMons[battler].volatiles.healBlock || hp * 100 > maxHP * 45
+-            || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
++            || gBattleMons[battler].volatiles.healBlock) return 0;
++        if (direct < foeHP && SGTacticalRecoveryRescue(battler, move, info->monTypes, incoming)) return 14500;
++        if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
+         return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + maxHP / 2 ? 11000 : 9000;
+     }
+     if (move == MOVE_PROTECT && effect == EFFECT_PROTECT)
+@@ -4019,10 +4092,13 @@
+      * must cross from unsafe to survivable, or the ordinary gate remains. */
+     bool32 physicalScreen = move == MOVE_REFLECT && effect == EFFECT_REFLECT;
+     bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
+-    if (ally && direct && direct < foeHP && incoming < hp && (physicalScreen || specialScreen)
++    if (direct && direct < foeHP && (physicalScreen || specialScreen)
+         && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+-        && !(plan && plan->move == move)
+-        && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
++        && !(plan && plan->move == move))
++    {
++        if (SGTacticalScreenRescue(battler, battler, physicalScreen)) return 11500;
++        if (ally && incoming < hp && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
++    }
+     /* Dragon Dance can be useful outside the three-action setup horizon:
+      * if a faster foe threatens a two-action loss, a boost followed by a
+      * faster modeled knockout can avoid the second hit. Account for residual
