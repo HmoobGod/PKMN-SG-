@@ -1,0 +1,105 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3119,7 +3119,12 @@
+ static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+-    return SGTacticalDamageRangePower(battler, foe, move, ownTypes, foeTypes, SGTacticalMovePower(battler, foe, move));
++    struct SGTacticalRange r = SGTacticalDamageRangePower(battler, foe, move, ownTypes, foeTypes, SGTacticalMovePower(battler, foe, move));
++    /* Fixed equal-power double strikes use per-strike base power. Treat
++     * the second strike as possible damage, not a guaranteed low roll. */
++    if (GetMoveEffect(move) == EFFECT_HIT && GetMoveStrikeCount(move) == 2)
++        r.high *= 2;
++    return r;
+ }
+ 
+ static u32 SGTacticalDamage(enum BattlerId battler, enum BattlerId foe, enum Move move,
+@@ -3180,6 +3185,10 @@
+         if (SGTacticalTrait(foe, ABILITY_ROUGH_SKIN)) cost += skin;
+         if (SGTacticalActiveHeld(foe, HOLD_EFFECT_ROCKY_HELMET)) cost += hp / 6 ? hp / 6 : 1;
+     }
++    /* Native contact retaliation can occur after each fixed strike.
++     * Conservative upper estimate, even if the first strike KOs. Life
++     * Orb and recoil are not multiplied by the strike count. */
++    if (GetMoveEffect(move) == EFFECT_HIT && GetMoveStrikeCount(move) == 2) cost *= 2;
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_LIFE_ORB)) cost += hp / 10 ? hp / 10 : 1;
+     if (GetMoveEffect(move) == EFFECT_RECOIL && !SGTacticalTrait(actor, ABILITY_ROCK_HEAD))
+     {
+@@ -4099,17 +4108,11 @@
+     return TRUE;
+ }
+ 
+-static bool32 SGTacticalRecoveryRescue(enum BattlerId actor, enum Move heal,
+-                                      const enum Type ownTypes[3], u32 incoming)
++/* Sum the maximum earlier hit per living foe, rather than all its
++ * alternative moves. End-turn residual and pending attacks do not belong
++ * here. Ties and uncertain priority count as potentially earlier. */
++static u32 SGTacticalEarlyPressure(enum BattlerId actor, enum Move heal, const enum Type ownTypes[3])
+ {
+-    u32 hp = gBattleMons[actor].hp, maxHP = gBattleMons[actor].maxHP;
+-    if (!hp || hp >= maxHP || incoming < hp || incoming >= 65535
+-        || GetActiveGimmick(actor) == GIMMICK_DYNAMAX
+-        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+-        || SGTacticalConfusionHit(actor)) return FALSE;
+-    for (u32 i = 0; i < gBattlersCount; i++)
+-        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
+-    if (heal == MOVE_ROOST && !SGTacticalRoostPressure(actor, ownTypes, &incoming)) return FALSE;
+     u32 early = 0;
+     for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
+     {
+@@ -4130,6 +4133,21 @@
+         }
+         early += worst;
+     }
++    return early;
++}
++
++static bool32 SGTacticalRecoveryRescue(enum BattlerId actor, enum Move heal,
++                                      const enum Type ownTypes[3], u32 incoming)
++{
++    u32 hp = gBattleMons[actor].hp, maxHP = gBattleMons[actor].maxHP;
++    if (!hp || hp >= maxHP || incoming < hp || incoming >= 65535
++        || GetActiveGimmick(actor) == GIMMICK_DYNAMAX
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    if (heal == MOVE_ROOST && !SGTacticalRoostPressure(actor, ownTypes, &incoming)) return FALSE;
++    u32 early = SGTacticalEarlyPressure(actor, heal, ownTypes);
+     if (early >= hp) return FALSE;
+     u32 healed = hp + maxHP / 2;
+     if (healed > maxHP) healed = maxHP;
+@@ -4259,6 +4277,22 @@
+             u32 after = incoming;
+             if (SGTacticalRoostPressure(battler, info->monTypes, &after)) incoming = after;
+         }
++        /* Heal one turn earlier when the same modeled pressure plus a
++         * once-counted pending hit threatens the next action. No benefit
++         * from delaying a modeled immediate KO or from an unsafe heal. */
++        u32 due = SGTacticalPendingDamage(battler), pending = SGTacticalPendingDamageWithin(battler, 2);
++        if (direct < foeHP && partnerHit < foeHP && hp < maxHP && incoming < hp
++            && incoming >= due && incoming < 65535 && pending >= due
++            && !(gBattleMons[battler].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++            && !SGTacticalConfusionHit(battler) && GetActiveGimmick(battler) == GIMMICK_NONE
++            && !(move == MOVE_ROOST && SGTacticalType(info->monTypes, TYPE_FLYING)))
++        {
++            u32 two = 2 * (incoming - due) + pending;
++            u32 healed = hp + maxHP / 2;
++            if (healed > maxHP) healed = maxHP;
++            if (two >= hp && two < healed && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
++                return 12000;
++        }
+         if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
+         return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + maxHP / 2 ? 11000 : 9000;
+     }
+@@ -4523,6 +4557,10 @@
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
+         if (!single && !spread && score)
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
++        /* A slower move may never execute. Keep a nonzero fallback if
++         * every choice is dangerous; do not claim the attack prevents a KO. */
++        if (!single && score && SGTacticalEarlyPressure(battler, move, info->monTypes) >= gBattleMons[battler].hp)
++            score = 1 + score / 4;
+         // Pending and self-hit pressure are not removed by choosing a KO.
+         // If contact/recoil consumes the remaining reserve, prefer a safe move.
+         u32 reserve = SGTacticalResidualCost(battler) + SGTacticalPendingDamage(battler)
