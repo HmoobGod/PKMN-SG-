@@ -1,0 +1,83 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3934,9 +3934,10 @@
+     return score;
+ }
+ 
+-/* The native engine may retarget a selected attack after an earlier KO.
+- * Only account for the alternate foe when the same-turn partner receipt,
+- * strict modeled order and low-roll KO support that possibility. */
++/* A possible earlier partner KO is sufficient for a risk forecast, not
++ * for crediting a guaranteed KO. Use the high estimate and uncertain order
++ * for the alternate target's contact cost. The receipt and native target
++ * stay unchanged; do not simulate or force a redirected attack. */
+ static u32 SGTacticalRetaliationCost(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                                      u32 damage, const struct SGTacticalPlan *plan)
+ {
+@@ -3945,10 +3946,13 @@
+     if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || !plan
+         || plan->target != foe || !IsBattlerAlive(partner) || !IsBattlerAlive(other)
+         || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
+-        || SGTacticalPartnerHit(actor, foe, plan) < gBattleMons[foe].hp
+-        || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)) return cost;
+-    s32 p = GetMovePriority(plan->move), a = GetMovePriority(move);
+-    if (p < a || (p == a && SGTacticalEffectiveSpeed(partner) <= SGTacticalEffectiveSpeed(actor))) return cost;
++        || plan->move == MOVE_NONE || plan->move >= MOVES_COUNT
++        || (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE))
++        || !SGTacticalRecoveryEarly(actor, partner, move, plan->move)) return cost;
++    enum Type partnerTypes[3];
++    GetBattlerTypes(partner, FALSE, partnerTypes);
++    if (SGTacticalPlainRange(partner, foe, plan->move, partnerTypes).high < gBattleMons[foe].hp)
++        return cost;
+     enum Type own[3];
+     GetBattlerTypes(actor, FALSE, own);
+     u32 alt = SGTacticalPlainRange(actor, other, move, own).high;
+@@ -4272,10 +4276,12 @@
+         if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
+             || gBattleMons[battler].volatiles.healBlock) return 0;
+         if (direct < foeHP && SGTacticalRecoveryRescue(battler, move, info->monTypes, incoming)) return 14500;
++        bool32 preventiveTypesKnown = TRUE;
+         if (move == MOVE_ROOST)
+         {
+             u32 after = incoming;
+-            if (SGTacticalRoostPressure(battler, info->monTypes, &after)) incoming = after;
++            preventiveTypesKnown = SGTacticalRoostPressure(battler, info->monTypes, &after);
++            if (preventiveTypesKnown) incoming = after;
+         }
+         /* Heal one turn earlier when the same modeled pressure plus a
+          * once-counted pending hit threatens the next action. No benefit
+@@ -4285,7 +4291,7 @@
+             && incoming >= due && incoming < 65535 && pending >= due
+             && !(gBattleMons[battler].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+             && !SGTacticalConfusionHit(battler) && GetActiveGimmick(battler) == GIMMICK_NONE
+-            && !(move == MOVE_ROOST && SGTacticalType(info->monTypes, TYPE_FLYING)))
++            && preventiveTypesKnown)
+         {
+             u32 two = 2 * (incoming - due) + pending;
+             u32 healed = hp + maxHP / 2;
+@@ -4311,7 +4317,8 @@
+     bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
+     if (direct && direct < foeHP && (physicalScreen || specialScreen)
+         && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+-        && !(plan && plan->move == move))
++        && !(plan && plan->move == move)
++        && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+     {
+         if (SGTacticalScreenRescue(battler, battler, physicalScreen)) return 11500;
+         if (ally && incoming < hp && SGTacticalScreenRescue(battler, partner, physicalScreen)) return 11500;
+@@ -4559,12 +4566,13 @@
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
+         /* A slower move may never execute. Keep a nonzero fallback if
+          * every choice is dangerous; do not claim the attack prevents a KO. */
+-        if (!single && score && SGTacticalEarlyPressure(battler, move, info->monTypes) >= gBattleMons[battler].hp)
++        u32 early = !single && score ? SGTacticalEarlyPressure(battler, move, info->monTypes) : 0;
++        if (early >= gBattleMons[battler].hp && score)
+             score = 1 + score / 4;
+         // Pending and self-hit pressure are not removed by choosing a KO.
+         // If contact/recoil consumes the remaining reserve, prefer a safe move.
+         u32 reserve = SGTacticalResidualCost(battler) + SGTacticalPendingDamage(battler)
+-            + SGTacticalConfusionPressure(battler);
++            + SGTacticalConfusionPressure(battler) + early;
+         score = SGTacticalCostScore(score, gBattleMons[battler].hp,
+             SGTacticalRetaliationCost(battler, foe, move, damage, plan), reserve);
+         if (score > bestScore) { bestScore = score; *slot = i; }
