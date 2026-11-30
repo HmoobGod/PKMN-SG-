@@ -1,0 +1,139 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4393,7 +4393,7 @@
+ /* Sum the maximum earlier hit per living foe, rather than all its
+  * alternative moves. End-turn residual and pending attacks do not belong
+  * here. Ties and uncertain priority count as potentially earlier. */
+-static u32 SGTacticalEarlyPressure(enum BattlerId actor, enum Move heal, const enum Type ownTypes[3])
++static u32 SGTacticalEarlyPressureFor(enum BattlerId actor, enum BattlerId victim, enum Move heal, const enum Type ownTypes[3])
+ {
+     u32 early = 0;
+     for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
+@@ -4410,7 +4410,7 @@
+             enum Move m = gBattleMons[foe].moves[i];
+             if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
+                 || !SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalRecoveryEarly(actor, foe, heal, m)) continue;
+-            u32 hit = SGTacticalDamage(foe, actor, m, types, ownTypes);
++            u32 hit = SGTacticalDamage(foe, victim, m, types, ownTypes);
+             if (hit > worst) worst = hit;
+         }
+         early += worst;
+@@ -4418,6 +4418,11 @@
+     return early;
+ }
+ 
++static u32 SGTacticalEarlyPressure(enum BattlerId actor, enum Move heal, const enum Type ownTypes[3])
++{
++    return SGTacticalEarlyPressureFor(actor, actor, heal, ownTypes);
++}
++
+ /* Explicit native self-target healing families. Keep the ordinary
+  * recovery policy and reject unrelated effects even if metadata overlaps. */
+ static bool32 SGTacticalSelfHeal(enum Move move)
+@@ -4549,6 +4554,82 @@
+     return TRUE;
+ }
+ 
++/* Selected-target healing is not an ordinary hostile status action.
++ * Native Follow Me can redirect even an ally-targeted move. Avoid known
++ * redirectors and move-calling effects, without changing execution rules.
++ * A future unexpected move/type/target change remains native, not predicted. */
++static bool32 SGTacticalAllyHealSafe(enum BattlerId actor, enum BattlerId partner)
++{
++    if (gSideTimers[GetBattlerSide(actor)].followmeTimer || gSideTimers[GetBattlerSide(actor) ^ 1].followmeTimer
++        || SGTacticalTrait(partner, ABILITY_MAGIC_BOUNCE) || SGTacticalTrait(partner, ABILITY_GOOD_AS_GOLD)) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++    {
++        if (!IsBattlerAlive(i)) continue;
++        if (SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++        if (i == actor) continue;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            enum Move m = gBattleMons[i].moves[j];
++            if (m == MOVE_NONE || m >= MOVES_COUNT || !gBattleMons[i].pp[j]) continue;
++            if (m == MOVE_SPOTLIGHT || m == MOVE_ELECTRIFY || m == MOVE_ION_DELUGE) return FALSE;
++            switch (GetMoveEffect(m))
++            {
++            case EFFECT_FOLLOW_ME: case EFFECT_METRONOME: case EFFECT_ASSIST:
++            case EFFECT_COPYCAT: case EFFECT_MIRROR_MOVE: case EFFECT_SLEEP_TALK:
++            case EFFECT_ME_FIRST: case EFFECT_NATURE_POWER: case EFFECT_INSTRUCT:
++            case EFFECT_MIMIC: case EFFECT_SKETCH: case EFFECT_TRANSFORM:
++                return FALSE;
++            default: break;
++            }
++            if (i == partner && GetMoveEffect(m) == EFFECT_MAGIC_COAT) return FALSE;
++        }
++    }
++    return TRUE;
++}
++
++static u32 SGTacticalAllyHeal(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                             const struct SGTacticalPlan *plan, u8 *target)
++{
++    enum BattlerId partner = actor ^ 2;
++    if ((move != MOVE_HEAL_PULSE && move != MOVE_FLORAL_HEALING) || GetMoveEffect(move) != EFFECT_HEAL_PULSE
++        || GetMoveTarget(move) != TARGET_SELECTED || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsOnPlayerSide(actor) || !IsOnPlayerSide(partner) || !IsBattlerAlive(actor) || !IsBattlerAlive(partner)
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(partner) != GIMMICK_NONE
++        || gBattleMons[actor].volatiles.healBlock || gBattleMons[partner].volatiles.healBlock
++        || gBattleMons[partner].volatiles.substitute
++        || gLastMoves[actor] == MOVE_HEAL_PULSE || gLastMoves[actor] == MOVE_FLORAL_HEALING
++        || !SGTacticalTeamFollowup(actor, foe) || !SGTacticalSupportReady(actor, move)
++        || !SGTacticalAllyHealSafe(actor, partner)) return 0;
++    if (plan && (plan->move == MOVE_PROTECT || plan->move == MOVE_HEAL_PULSE || plan->move == MOVE_FLORAL_HEALING)) return 0;
++    u32 hp = gBattleMons[partner].hp, maxHP = gBattleMons[partner].maxHP;
++    if (!hp || hp >= maxHP) return 0;
++    enum Type types[3];
++    GetBattlerTypes(partner, FALSE, types);
++    u32 incoming = SGTacticalPressure(partner, types);
++    if (!incoming || incoming >= 65535 || SGTacticalEarlyPressureFor(actor, partner, move, types) >= hp) return 0;
++    /* Half maximum HP is the native ordinary amount. Do not assume
++     * Mega Launcher or Grassy Terrain will still apply on execution. */
++    u32 healed = hp + maxHP / 2;
++    if (healed > maxHP) healed = maxHP;
++    if (incoming >= hp && incoming < healed)
++    {
++        *target = partner;
++        return 15600;
++    }
++    u32 due = SGTacticalPendingDamage(partner), pending = SGTacticalPendingDamageWithin(partner, 2);
++    if (incoming < hp && incoming >= due && pending >= due)
++    {
++        u32 two = 2 * (incoming - due) + pending;
++        if (two >= hp && two < healed)
++        {
++            *target = partner;
++            return 12200;
++        }
++    }
++    return 0;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -4556,6 +4637,8 @@
+     enum BattlerId partner = battler ^ 2;
+     if (move == MOVE_NONE || move >= MOVES_COUNT || !IsBattleMoveStatus(move)
+         || gLastMoves[battler] == move || !IsBattlerAlive(battler) || !IsBattlerAlive(foe)) return 0;
++    if (move == MOVE_HEAL_PULSE || move == MOVE_FLORAL_HEALING)
++        return SGTacticalAllyHeal(battler, foe, move, plan, target);
+     enum MoveTarget kind = GetBattlerMoveTargetType(battler, move);
+     if (kind != GetMoveTarget(move) || (kind != TARGET_USER && kind != TARGET_ALLY)) return 0;
+     u32 hp = gBattleMons[battler].hp, maxHP = gBattleMons[battler].maxHP;
+@@ -4912,6 +4995,14 @@
+         enum Move move = info->moves[i];
+         if ((mask & (1u << i)) || move == MOVE_NONE || move >= MOVES_COUNT || !info->currentPp[i]) continue;
+         u32 score = SGTacticalControl(battler, foe, move, foeTypes, bestDamage);
++        if (!bestDamage && score && plan && plan->move > MOVE_NONE && plan->move < MOVES_COUNT
++            && !IsBattleMoveStatus(plan->move) && GetMoveEffect(plan->move) == EFFECT_HIT
++            && GetMoveTarget(plan->move) == TARGET_SELECTED)
++        {
++            if (move == MOVE_SCREECH && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_PHYSICAL)) score = 0;
++            if ((move == MOVE_FAKE_TEARS || move == MOVE_METAL_SOUND)
++                && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_SPECIAL)) score = 0;
++        }
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
