@@ -1,0 +1,115 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3221,6 +3221,8 @@
+         || (SGTacticalTrait(battler, ABILITY_TIDAL_DEITY) && gBattleMons[battler].hp == gBattleMons[battler].maxHP))
+         screen = UQ_4_12(1.0);
+     screen = SGTacticalOther(battler, foe, modifier, screen);
++    if (SGTacticalTrait(foe, ABILITY_GUARDIAN))
++        screen = uq4_12_multiply_half_down(screen, UQ_4_12(0.85));
+     return (struct SGTacticalRange){
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_LO, stab, modifier, ailment, screen),
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_HI, stab, modifier, ailment, screen)
+@@ -4037,6 +4039,19 @@
+ /* Support-only doubles may assist a live ally with a PP-backed ordinary
+  * damaging option. This is a possible follow-up, never a receipt or a KO
+  * prediction; native masks and execution still govern the partner's turn. */
++/* Native HandleMoveTargetRedirection redirects selected direct damage to
++ * a living Guardian partner, except Stalwart/Propeller Tail. Raw traits
++ * deliberately over-reject if ability suppression is uncertain. Do not
++ * claim a KO on the protected slot or credit its partner receipt. */
++static bool32 SGTacticalGuardianRedirect(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    return (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) && gBattlersCount == 4
++        && IsOnPlayerSide(actor) && !IsOnPlayerSide(foe)
++        && GetBattlerMoveTargetType(actor, move) == TARGET_SELECTED && !IsBattleMoveStatus(move)
++        && IsBattlerAlive(foe ^ 2) && SGTacticalTrait(foe ^ 2, ABILITY_GUARDIAN)
++        && !SGTacticalTrait(actor, ABILITY_PROPELLER_TAIL) && !SGTacticalTrait(actor, ABILITY_STALWART);
++}
++
+ static struct SGTacticalRange SGTacticalPlainRange(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const enum Type ownTypes[3]);
+ static u32 SGTacticalTeamFollowupCategories(enum BattlerId actor, enum BattlerId foe)
+@@ -4347,7 +4362,8 @@
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move)
+         || GetMoveEffect(move) != EFFECT_HIT || GetMoveTarget(move) != TARGET_SELECTED
+         || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
+-        || !SGTacticalReachable(actor, foe, move)) return (struct SGTacticalRange){0};
++        || !SGTacticalReachable(actor, foe, move) || SGTacticalGuardianRedirect(actor, foe, move))
++        return (struct SGTacticalRange){0};
+     enum Type types[3];
+     GetBattlerTypes(foe, FALSE, types);
+     for (u32 i = 0; i < ARRAY_COUNT(types); i++)
+@@ -4955,6 +4971,29 @@
+     return late;
+ }
+ 
++/* A sum of worst alternative attacks is not a certainty that every foe
++ * targets this recipient. Credit substantial capped recovery under that
++ * uncertainty, below strict rescue and reliable KO tiers. Never credit a
++ * recipient who cannot reach the heal or whose fixed damage alone would
++ * consume the healed pool. Existing outer legality and redirect gates hold. */
++static u32 SGTacticalPartialHeal(enum BattlerId actor, enum BattlerId victim, enum Move move, u32 amount)
++{
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp >= maxHP || !amount) return 0;
++    u32 gain = maxHP - hp;
++    if (gain > amount) gain = amount;
++    if (gain * 5 < maxHP) return 0;
++    enum Type types[3];
++    GetBattlerTypes(victim, FALSE, types);
++    u32 incoming = SGTacticalPressure(victim, types), next = SGTacticalNextPressure(victim, types);
++    if (incoming >= 65535 || next >= 65535
++        || SGTacticalEarlyPressureFor(actor, victim, move, types) != 0) return 0;
++    u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalConfusionPressure(victim) + SGTacticalResidualCost(victim);
++    if (fixed >= hp + gain || (incoming * 2 < hp && next * 2 < hp)) return 0;
++    u32 score = 8000 + gain * 6000 / maxHP;
++    return score > 11000 ? 11000 : score;
++}
++
+ static u32 SGTacticalAllyHeal(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const struct SGTacticalPlan *plan, u8 *target)
+ {
+@@ -5001,7 +5040,9 @@
+             return 12200;
+         }
+     }
+-    return 0;
++    u32 partial = SGTacticalPartialHeal(actor, partner, move, maxHP / 2);
++    if (partial) *target = partner;
++    return partial;
+ }
+ 
+ /* Native Life Dew heals each living recipient independently, quarter HP.
+@@ -5061,7 +5102,15 @@
+         }
+     }
+     u32 self = SGTacticalDewRescue(actor, actor), ally = SGTacticalDewRescue(actor, partner);
+-    if (!self && !ally) return 0;
++    if (!self && !ally)
++    {
++        u32 a = SGTacticalPartialHeal(actor, actor, move, gBattleMons[actor].maxHP / 4);
++        u32 b = SGTacticalPartialHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
++        if (!a && !b) return 0;
++        *target = actor;
++        u32 score = a > b ? a : b;
++        return score + (a && b ? 1000 : 0);
++    }
+     /* Do not pay for a recipient who cannot survive to receive the move.
+      * Prefer the stronger Heal Pulse for ally-only rescue; prefer Dew if
+      * the caster also needs immediate rescue or both benefit preventively. */
+@@ -5412,6 +5461,7 @@
+ #endif
+         bool32 spread = !single && SGTacticalRockSlideAnchor(battler, foe, move);
+         if (!targetAllowed && !spread) continue;
++        if (!single && !spread && SGTacticalGuardianRedirect(battler, foe, move)) continue;
+         struct SGTacticalRange range = {0};
+         if (SGTacticalReachable(battler, foe, move))
+             range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
+@@ -5481,6 +5531,7 @@
+             && !IsBattleMoveStatus(plan->move) && GetMoveEffect(plan->move) == EFFECT_HIT
+             && GetMoveTarget(plan->move) == TARGET_SELECTED)
+         {
++            if (SGTacticalGuardianRedirect(battler ^ 2, plan->target, plan->move)) score = 0;
+             if (move == MOVE_SCREECH && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_PHYSICAL)) score = 0;
+             if ((move == MOVE_FAKE_TEARS || move == MOVE_METAL_SOUND)
+                 && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_SPECIAL)) score = 0;
