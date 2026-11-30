@@ -1,0 +1,88 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2480,6 +2480,66 @@
+         && !(gBattleStruct->expSentInMons & (1u << slot));
+ }
+ 
++/* Patch60: same-turn mixed-action EXP printer, independent of faint,
++ * victory and replacement permission. The native EXP script has its own
++ * recipient order and routes bench notices to the surviving controller. */
++bool32 SGReconstructionMixedActionExpScope(void)
++{
++    enum BattlerId actor = gBattlerAttacker, foe = gBattlerFainted;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
++        || (actor != 0 && actor != 2) || (foe != 1 && foe != 3)
++        || gAbsentBattlerFlags != (1u << (actor ^ 2))
++        || gBattleMons[actor ^ 2].hp != 0 || !IsBattlerAlive(actor)
++        || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]
++        || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattlescriptCurrInstr != BattleScript_GiveExp + 6
++        || gBattleScripting.getexpState != 3
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
++        || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
++        || gBattleStruct->expGetterBattlerId != actor || gBattleControllerExecFlags != (1u << actor)
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
++        return FALSE;
++    for (u32 i = 0; i < 4; i++)
++    {
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || GetActiveGimmick(i) != GIMMICK_NONE
++            || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    }
++    enum Move move = sSGDoubleNotice.move[actor / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove
++        || sSGDoubleNotice.target[actor / 2] != foe || IsBattleMoveStatus(move)
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe])))
++        return FALSE;
++    u32 slot = gBattleStruct->expGetterMonId;
++    if (slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
++        || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
++        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[actor ^ 2])
++        return FALSE;
++    struct Pokemon *mon = &gPlayerParty[slot];
++    if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon))
++        return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[actor];
++    if (buffer[0] != CONTROLLER_PRINTSTRING)
++        return FALSE;
++    u16 id = buffer[2] | (buffer[3] << 8);
++    if (id == STRINGID_PKMNGAINEDEXP)
++        return (gBattleStruct->expSentInMons & (1u << slot))
++            || MonHasItemHoldEffect(mon, HOLD_EFFECT_EXP_SHARE);
++    return id == STRINGID_TEAMGAINEDEXP && slot != gBattlerPartyIndexes[actor]
++        && gBattleStruct->teamGotExpMsgPrinted
++        && !(gBattleStruct->expSentInMons & (1u << slot));
++}
++
+ #if SG_RECONSTRUCTION_OWNED_FAINT_NOTICE_ENABLED
+ /* A delayed hit keeps its original source identity in the native FutureSight
+  * record, even when that opposing slot has since been replaced or fainted.
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -6521,9 +6521,13 @@
+ bool32 SGReconstructionDoubleExpNotice(u32 state)
+ {
+     extern bool32 SGReconstructionResidualDoubleExpScope(void);
+-    if (state != 3 || gBattleScripting.getexpState != state
+-        || (!SGReconstructionDoubleNoticeScope(FALSE)
+-            && !SGReconstructionResidualDoubleExpScope()))
++    extern bool32 SGReconstructionMixedActionExpScope(void);
++    if (state != 3 || gBattleScripting.getexpState != state)
++        return FALSE;
++    if (SGReconstructionMixedActionExpScope())
++        return TRUE;
++    if (!SGReconstructionDoubleNoticeScope(FALSE)
++        && !SGReconstructionResidualDoubleExpScope())
+         return FALSE;
+     u32 slot = gBattleStruct->expGetterMonId;
+     if (slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
