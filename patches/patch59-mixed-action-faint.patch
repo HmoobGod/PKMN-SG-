@@ -1,0 +1,59 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2368,10 +2368,55 @@
+         && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
+ }
+ 
++/* Patch59: a surviving owned attacker can finish an opposing mon in
++ * the same action turn after its teammate fainted and became absent.
++ * This witness is only the exact nonchoice faint printer, never a
++ * replacement/EXP/choice admission. Both original automatic selections
++ * must belong to this battle/turn and the printer must be the actual
++ * selected attacker against this foe. */
++static bool32 SGMixedActionFoeFaint(void)
++{
++    extern const u8 BattleScript_SGOwnedFaintNotice[];
++    enum BattlerId actor = gBattlerAttacker, foe = gBattlerFainted;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
++        || (actor != 0 && actor != 2) || (foe != 1 && foe != 3)
++        || gAbsentBattlerFlags != (1u << (actor ^ 2))
++        || gBattleMons[actor ^ 2].hp != 0 || !IsBattlerAlive(actor)
++        || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]
++        || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || !InBattleRunningActions() || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++        || gBattlerTarget != foe || gBattleScripting.battler != foe
++        || gBattleControllerExecFlags != (1u << actor) || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
++        return FALSE;
++    for (u32 i = 0; i < 4; i++)
++    {
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || GetActiveGimmick(i) != GIMMICK_NONE
++            || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    }
++    enum Move move = sSGDoubleNotice.move[actor / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove
++        || sSGDoubleNotice.target[actor / 2] != foe || IsBattleMoveStatus(move)
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED)
++        return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[actor];
++    return buffer[0] == CONTROLLER_PRINTSTRING
++        && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
+ bool32 SGReconstructionDoubleNoticeScope(bool32 victory)
+ {
+     if (!SGDoubleNoticeContext())
+-        return !victory && SGMixedResidualFoeFaint();
++        return !victory && (SGMixedResidualFoeFaint() || SGMixedActionFoeFaint());
+     if (victory)
+         return gBattleTurnCounter == sSGDoubleNotice.turn
+             && gBattleOutcome == B_OUTCOME_WON && !IsBattlerAlive(1) && !IsBattlerAlive(3)
