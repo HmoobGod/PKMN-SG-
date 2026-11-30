@@ -1,0 +1,107 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4301,6 +4301,47 @@
+     return SGTacticalPlainRange(partner, foe, plan->move, types).low;
+ }
+ 
++/* Native absorption synergy: a PP-backed spread attack may heal its own
++ * teammate. This is a possible recovery budget, not a committed action.
++ * Use only raw ordinary move types and native healing traits. */
++static u32 SGTacticalEnemySpreadHeal(enum BattlerId source, enum BattlerId recipient)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || IsOnPlayerSide(source) || recipient != (source ^ 2)
++        || !IsBattlerAlive(source) || !IsBattlerAlive(recipient)
++        || gBattleMons[recipient].volatiles.healBlock
++        || gBattleMons[source].volatiles.rechargeTimer
++        || gBattleMons[source].volatiles.multipleTurns
++        || GetActiveGimmick(source) != GIMMICK_NONE
++        || GetActiveGimmick(recipient) != GIMMICK_NONE) return 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[source].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(source, i)
++            || !SGTacticalThreatMove(source, m, FALSE)
++            || GetBattlerMoveTargetType(source, m) != TARGET_FOES_AND_ALLY
++            || GetMoveTarget(m) != TARGET_FOES_AND_ALLY) continue;
++        enum Type t = GetMoveType(m);
++        if ((t == TYPE_WATER && (SGTacticalTrait(recipient, ABILITY_WATER_ABSORB)
++                                 || SGTacticalTrait(recipient, ABILITY_DRY_SKIN)))
++            || (t == TYPE_ELECTRIC && SGTacticalTrait(recipient, ABILITY_VOLT_ABSORB))
++            || (t == TYPE_GROUND && SGTacticalTrait(recipient, ABILITY_EARTH_EATER)))
++            return gBattleMons[recipient].maxHP / 4;
++    }
++    return 0;
++}
++
++/* Do not credit a combined KO if a possible intervening heal would undo
++ * it. A heal before both strikes or after both strikes can be harmless;
++ * this deliberately conservative budget never promises execution order. */
++static u32 SGTacticalFocusHP(enum BattlerId foe)
++{
++    u32 hp = gBattleMons[foe].hp;
++    if (gBattlersCount != 4) return hp;
++    u32 heal = SGTacticalEnemySpreadHeal(foe ^ 2, foe);
++    return hp + heal;
++}
++
+ /* A spread attack can keep its surviving target contribution if the
+  * faster, receipt-backed partner is modeled to KO one foe first. The
+  * original target remains native; never assume that the KO is certain. */
+@@ -4308,7 +4349,7 @@
+                                        enum Move move, u32 score, const struct SGTacticalPlan *plan)
+ {
+     if (!score || !plan || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
+-        || SGTacticalPartnerHit(actor, foe, plan) < gBattleMons[foe].hp)
++        || SGTacticalPartnerHit(actor, foe, plan) < SGTacticalFocusHP(foe))
+         return score;
+     enum BattlerId partner = actor ^ 2;
+     s32 p = GetMovePriority(plan->move), a = GetMovePriority(move);
+@@ -4332,12 +4373,12 @@
+          || move == MOVE_BABY_DOLL_EYES || move == MOVE_FEATHER_DANCE || move == MOVE_CONFIDE
+          || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_PLAY_NICE
+          || move == MOVE_NOBLE_ROAR || move == MOVE_TEARFUL_LOOK)
+-        && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
++        && SGTacticalPartnerHit(battler, foe, plan) >= SGTacticalFocusHP(foe))
+         return score / 4;
+     if (!IsBattleMoveStatus(move))
+     {
+         u32 partnerHit = SGTacticalPartnerHit(battler, foe, plan);
+-        u32 hp = gBattleMons[foe].hp;
++        u32 hp = SGTacticalFocusHP(foe);
+         if (partnerHit >= hp) return score / 4;
+         if (partnerHit && SGTacticalAccuracy(battler, foe, move) == 100
+             && !(gBattleMons[battler].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+@@ -5121,11 +5162,11 @@
+     enum BattlerId partner = actor ^ 2;
+     u32 partnerHit = SGTacticalPartnerHit(actor, foe, plan);
+     if (partnerHit && !SGTacticalBeforeThreats(partner, foe, plan->move)) partnerHit = 0;
+-    if (partnerHit >= gBattleMons[foe].hp) return 0; /* already covered */
++    if (partnerHit >= SGTacticalFocusHP(foe)) return 0; /* already covered */
+     bool32 denial = fakeOut && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS)
+         && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST) && !SGTacticalTrait(actor, ABILITY_SHEER_FORCE)
+         && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK);
+-    bool32 ko = low + partnerHit >= gBattleMons[foe].hp
++    bool32 ko = low + partnerHit >= (partnerHit ? SGTacticalFocusHP(foe) : gBattleMons[foe].hp)
+         && !SGTacticalTrait(foe, ABILITY_STURDY) && !SGTacticalTrait(foe, ABILITY_DISGUISE)
+         && !SGTacticalTrait(foe, ABILITY_ICE_FACE) && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH)
+         && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
+@@ -5203,6 +5244,18 @@
+             if (score > 20000) score = 20000;
+         }
+         score = SGTacticalSurvivalScore(score, danger);
++        if (!single && !spread && score && damage && gBattlersCount == 4)
++        {
++            enum BattlerId recipient = foe ^ 2;
++            u32 heal = SGTacticalEnemySpreadHeal(foe, recipient);
++            if (heal && (gBattleMons[recipient].hp < gBattleMons[recipient].maxHP
++                         || SGTacticalPartnerHit(battler, recipient, plan)))
++            {
++                u32 bonus = score * 20 / 100;
++                score += bonus > 2000 ? 2000 : bonus;
++            }
++        }
++
+         if (!spread) score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
+         if (!single && !spread && score)
