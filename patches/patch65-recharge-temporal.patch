@@ -1,0 +1,280 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3346,7 +3346,7 @@
+     bool32 known;
+ };
+ 
+-static bool32 SGTacticalEnemyMoveAvailable(enum BattlerId foe, u32 slot)
++static bool32 SGTacticalMovePPAvailable(enum BattlerId foe, u32 slot)
+ {
+     enum Move m = gBattleMons[foe].moves[slot];
+     if (!gBattleMons[foe].pp[slot] || m == MOVE_NONE || m >= MOVES_COUNT) return FALSE;
+@@ -3356,6 +3356,13 @@
+     return TRUE;
+ }
+ 
++/* Native recharge is a current-turn lock, not exhausted PP. The timer
++ * is set to two on execution and decremented at turn cleanup. */
++static bool32 SGTacticalEnemyMoveAvailable(enum BattlerId foe, u32 slot)
++{
++    return !gBattleMons[foe].volatiles.rechargeTimer && SGTacticalMovePPAvailable(foe, slot);
++}
++
+ /* Enemy-only threat classifications. Charged/delayed forecasts are not
+  * eligible ordinary denial damage. Native execution remains authoritative. */
+ static bool32 SGTacticalImmediateEffect(enum Move move)
+@@ -3401,7 +3408,7 @@
+     return forecast && GetMoveEffect(move) == EFFECT_FUTURE_SIGHT;
+ }
+ 
+-static struct SGTacticalThreat SGTacticalReadThreatMode(enum BattlerId foe, enum BattlerId victim, bool32 forecast)
++static struct SGTacticalThreat SGTacticalReadThreatAt(enum BattlerId foe, enum BattlerId victim, bool32 forecast, bool32 next)
+ {
+     struct SGTacticalThreat t = {0};
+     enum Type own[3], other[3];
+@@ -3410,15 +3417,17 @@
+     for (u32 i = 0; i < 3; i++)
+         if (own[i] <= TYPE_NONE || own[i] >= TYPE_STELLAR
+             || other[i] <= TYPE_NONE || other[i] >= TYPE_STELLAR) return t;
++    u32 recharge = gBattleMons[foe].volatiles.rechargeTimer;
++    if (recharge > (next ? 1u : 0u)) { t.known = TRUE; return t; }
+     enum Move locked = gLockedMoves[foe];
+-    bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++    bool32 charging = !recharge && gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
+         && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+         enum Move m = gBattleMons[foe].moves[i];
+         if (!SGTacticalThreatMove(foe, m, TRUE)) continue;
+         t.known = TRUE;
+-        if (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        if (charging ? m != locked : !SGTacticalMovePPAvailable(foe, i)) continue;
+         if (!SGTacticalThreatMove(foe, m, forecast)) continue;
+         u32 hit = SGTacticalDamage(foe, victim, m, own, other);
+         if (GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL)
+@@ -3429,6 +3438,11 @@
+     return t;
+ }
+ 
++static struct SGTacticalThreat SGTacticalReadThreatMode(enum BattlerId foe, enum BattlerId victim, bool32 forecast)
++{
++    return SGTacticalReadThreatAt(foe, victim, forecast, forecast);
++}
++
+ static struct SGTacticalThreat SGTacticalReadThreat(enum BattlerId foe, enum BattlerId victim)
+ {
+     return SGTacticalReadThreatMode(foe, victim, FALSE);
+@@ -3709,6 +3723,14 @@
+ }
+ 
+ static u32 SGTacticalPressure(enum BattlerId battler, const enum Type ownTypes[3]);
++static u32 SGTacticalNextPressure(enum BattlerId battler, const enum Type ownTypes[3]);
++
++static bool32 SGTacticalHasRecharge(void)
++{
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++        if (IsBattlerAlive(foe) && gBattleMons[foe].volatiles.rechargeTimer) return TRUE;
++    return FALSE;
++}
+ 
+ /* Toxic native ticks are maxHP/16 times the increasing counter. Only relax
+  * the three-hit gate for a modeled two-turn payoff with safe pressure for
+@@ -3723,7 +3745,7 @@
+         if (!IsBattlerAlive(i)) continue;
+         enum Type own[3];
+         GetBattlerTypes(i, FALSE, own);
+-        if (SGTacticalPressure(i, own) * 2 >= gBattleMons[i].hp
++        if (SGTacticalHasRecharge() || SGTacticalPressure(i, own) * 2 >= gBattleMons[i].hp
+             || SGTacticalPendingDamageWithin(i, 2) >= gBattleMons[i].hp) return FALSE;
+     }
+     return TRUE;
+@@ -3752,7 +3774,7 @@
+         enum Type own[3];
+         GetBattlerTypes(i, FALSE, own);
+         u32 pressure = SGTacticalPressure(i, own), due = SGTacticalPendingDamage(i);
+-        if (pressure < due || pressure >= 65535 || SGTacticalConfusionHit(i)) return FALSE;
++        if (pressure < due || pressure >= 65535 || SGTacticalConfusionHit(i) || SGTacticalHasRecharge()) return FALSE;
+         u32 horizon = 3 * (pressure - due) + SGTacticalPendingDamageWithin(i, 3);
+         if (gBattleMons[i].status1 & STATUS1_TOXIC_POISON) horizon += 3 * (gBattleMons[i].maxHP / 16 + 1);
+         if (horizon >= gBattleMons[i].hp) return FALSE;
+@@ -3840,7 +3862,7 @@
+          * survivable; count a known pending hit once, and retain toxic growth.
+          * Repeated pressure is a conditional estimate, not a prediction of
+          * which enemy action or target will be selected. */
+-        if (pressure < hp && SGTacticalPressure(actor, own) < gBattleMons[actor].hp)
++        if (pressure < hp && !SGTacticalHasRecharge() && SGTacticalPressure(actor, own) < gBattleMons[actor].hp)
+         {
+             u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
+             u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? gBattleMons[victim].maxHP / 16 + 1 : 0;
+@@ -4294,7 +4316,7 @@
+     if (plan == NULL || plan->target != foe || !IsBattlerAlive(partner)
+         || !IsBattlerAlive(foe) || plan->move == MOVE_NONE || plan->move >= MOVES_COUNT
+         || (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+-        || gBattleMons[partner].volatiles.confusionTurns
++        || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.rechargeTimer
+         || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+@@ -4439,6 +4461,27 @@
+     return sum;
+ }
+ 
++/* Next action horizon excludes scheduled hits: callers count pending
++ * damage exactly once. Keep residual/self-hit estimates and recover the
++ * ordinary attack alternatives of a foe whose recharge expires. */
++static u32 SGTacticalNextPressure(enum BattlerId battler, const enum Type ownTypes[3])
++{
++    u32 sum = SGTacticalConfusionPressure(battler) + SGTacticalResidualCost(battler);
++    for (u32 i = 0; i < 3; i++)
++        if (ownTypes[i] == TYPE_NONE || ownTypes[i] >= TYPE_STELLAR) return 65535;
++    for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        enum Type types[3];
++        GetBattlerTypes(foe, FALSE, types);
++        for (u32 i = 0; i < 3; i++)
++            if (types[i] == TYPE_NONE || types[i] >= TYPE_STELLAR) return 65535;
++        struct SGTacticalThreat t = SGTacticalReadThreatAt(foe, battler, FALSE, TRUE);
++        sum += t.physical > t.special ? t.physical : t.special;
++    }
++    return sum;
++}
++
+ /* Positive-priority damaging alternatives make a speed-only rescue
+  * uncertain. Do not assume the opponent chooses a slower move. */
+ static bool32 SGTacticalFoePositivePriority(enum BattlerId foe)
+@@ -4502,7 +4545,8 @@
+             for (u32 i = 0; i < MAX_MON_MOVES; i++)
+             {
+                 enum Move m = gBattleMons[foe].moves[i];
+-                if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
++                if (gBattleMons[foe].volatiles.rechargeTimer
++                    || (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
+                     || !SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalRecoveryEarly(actor, foe, screen, m)) continue;
+                 if (GetMoveCategory(m) != (physical ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)) continue;
+                 u32 hit = SGTacticalDamage(foe, victim, m, enemy, own);
+@@ -4517,7 +4561,7 @@
+         after += t.physical > t.special ? t.physical : t.special;
+     }
+     if (!preventive) return before >= hp && after < hp;
+-    if (before >= hp || after >= before || before >= 65535) return FALSE;
++    if (before >= hp || after >= before || before >= 65535 || SGTacticalHasRecharge()) return FALSE;
+     u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
+     if (before < due || after < due || pending < due) return FALSE;
+     u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? gBattleMons[victim].maxHP / 16 + 1 : 0;
+@@ -4637,7 +4681,8 @@
+         for (u32 i = 0; i < MAX_MON_MOVES; i++)
+         {
+             enum Move m = gBattleMons[foe].moves[i];
+-            if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
++            if (gBattleMons[foe].volatiles.rechargeTimer
++                    || (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
+                 || !SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalRecoveryEarly(actor, foe, heal, m)) continue;
+             u32 hit = SGTacticalDamage(foe, victim, m, types, ownTypes);
+             if (hit > worst) worst = hit;
+@@ -4844,7 +4889,8 @@
+         for (u32 i = 0; i < MAX_MON_MOVES; i++)
+         {
+             enum Move m = gBattleMons[foe].moves[i];
+-            if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
++            if (gBattleMons[foe].volatiles.rechargeTimer
++                    || (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
+                 || !SGTacticalThreatMove(foe, m, FALSE)) continue;
+             if (!SGTacticalTrait(actor, ABILITY_PRANKSTER)
+                 && !SGTacticalRecoveryEarly(foe, actor, m, heal)) continue;
+@@ -4877,7 +4923,7 @@
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+     u32 incoming = SGTacticalPressure(partner, types);
+-    if (!incoming || incoming >= 65535 || SGTacticalEarlyPressureFor(actor, partner, move, types) >= hp) return 0;
++    if (incoming >= 65535 || SGTacticalEarlyPressureFor(actor, partner, move, types) >= hp) return 0;
+     /* Half maximum HP is the native ordinary amount. Do not assume
+      * Mega Launcher or Grassy Terrain will still apply on execution. */
+     u32 healed = hp + maxHP / 2;
+@@ -4891,8 +4937,10 @@
+     if (incoming < hp && incoming >= due && pending >= due)
+     {
+         u32 extra = (gBattleMons[partner].status1 & STATUS1_TOXIC_POISON) ? maxHP / 16 + 1 : 0;
+-        u32 two = 2 * (incoming - due) + pending + extra;
+-        u32 afterCap = late + (incoming - due) + (pending - due) + extra;
++        u32 next = SGTacticalNextPressure(partner, types);
++        if (next >= 65535) return 0;
++        u32 two = incoming - due + next + pending + extra;
++        u32 afterCap = late + next + (pending - due) + extra;
+         if (two >= hp && two < healed && afterCap < maxHP)
+         {
+             *target = partner;
+@@ -4913,7 +4961,7 @@
+     enum Type types[3];
+     GetBattlerTypes(victim, FALSE, types);
+     u32 incoming = SGTacticalPressure(victim, types);
+-    if (!incoming || incoming >= 65535
++    if (incoming >= 65535
+         || SGTacticalEarlyPressureFor(actor, victim, MOVE_LIFE_DEW, types) >= hp) return 0;
+     u32 late = SGTacticalAllyLatePressure(actor, victim, MOVE_LIFE_DEW, types);
+     u32 healed = hp + maxHP / 4;
+@@ -4922,8 +4970,10 @@
+     if (incoming < hp && incoming >= due && pending >= due)
+     {
+         u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? maxHP / 16 + 1 : 0;
+-        u32 two = 2 * (incoming - due) + pending + extra;
+-        u32 afterCap = late + (incoming - due) + (pending - due) + extra;
++        u32 next = SGTacticalNextPressure(victim, types);
++        if (next >= 65535) return 0;
++        u32 two = incoming - due + next + pending + extra;
++        u32 afterCap = late + next + (pending - due) + extra;
+         if (two >= hp && two < healed && afterCap < maxHP) return 1;
+     }
+     return 0;
+@@ -4996,7 +5046,8 @@
+     }
+     u32 foeHP = gBattleMons[foe].hp;
+     u32 partnerHit = SGTacticalPartnerHit(battler, foe, plan);
+-    bool32 durable = direct && direct * 3 < foeHP && hp * 2 > maxHP && incoming * 2 < hp;
++    bool32 durable = direct && direct * 3 < foeHP && hp * 2 > maxHP && incoming * 2 < hp
++        && !SGTacticalHasRecharge();
+     u32 side = gSideStatuses[GetBattlerSide(battler)];
+     bool32 doubles = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) != 0;
+     bool32 ally = doubles && partner < gBattlersCount && IsBattlerAlive(partner);
+@@ -5036,7 +5087,9 @@
+             && !SGTacticalConfusionHit(battler) && GetActiveGimmick(battler) == GIMMICK_NONE
+             && preventiveTypesKnown)
+         {
+-            u32 two = 2 * (incoming - due) + pending;
++            u32 next = SGTacticalNextPressure(battler, info->monTypes);
++            if (move == MOVE_ROOST && next < incoming - due) next = incoming - due;
++            u32 two = incoming - due + next + pending;
+             u32 healed = hp + healAmount;
+             if (healed > maxHP) healed = maxHP;
+             if (two >= hp && two < healed && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+@@ -5086,7 +5139,7 @@
+      * other-foe pressure and exclude confusion/pending damage. */
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE
+         && direct && direct == physical && direct < foeHP && partnerHit < foeHP
+-        && incoming < hp && incoming * 2 >= hp && !SGTacticalConfusionHit(battler)
++        && incoming < hp && incoming * 2 >= hp && !SGTacticalHasRecharge() && !SGTacticalConfusionHit(battler)
+         && !SGTacticalPendingDamageWithin(battler, 2) && !SGTacticalTrait(battler, ABILITY_CONTRARY)
+         && gBattleMons[battler].statStages[STAT_ATK] == DEFAULT_STAT_STAGE
+         && gBattleMons[battler].statStages[STAT_SPEED] == DEFAULT_STAT_STAGE
+@@ -5097,7 +5150,7 @@
+         u32 hit = t.physical > t.special ? t.physical : t.special;
+         if (hit && incoming >= hit && incoming + (incoming - hit) < hp) return 11500;
+     }
+-    if ((!durable && !(teamSupport && incoming < hp && (physicalScreen || specialScreen || move == MOVE_TAILWIND)))
++    if (SGTacticalHasRecharge() || (!durable && !(teamSupport && incoming < hp && (physicalScreen || specialScreen || move == MOVE_TAILWIND)))
+         || partnerHit >= foeHP || SGTacticalConfusionHit(battler) >= hp) return 0;
+     u32 physicalThreat = 0, specialThreat = 0;
+     if (move == MOVE_REFLECT || move == MOVE_LIGHT_SCREEN)
+@@ -5200,6 +5253,12 @@
+         if (SGTacticalRecoveryEarly(actor, foe, move, m)) return FALSE;
+     }
+     if (!known) return FALSE;
++    if (SGTacticalHasRecharge())
++    {
++        enum Type own[3];
++        GetBattlerTypes(actor, FALSE, own);
++        if (SGTacticalEarlyPressure(actor, move, own) >= gBattleMons[actor].hp) return FALSE;
++    }
+     /* The other foe may prevent the proposed action before it happens. */
+     enum BattlerId other = foe ^ 2;
+     if (IsBattlerAlive(other))
