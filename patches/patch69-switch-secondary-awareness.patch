@@ -1,0 +1,127 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4414,6 +4414,101 @@
+         && SGTacticalTrait(foe ^ 2, ABILITY_GUARDIAN);
+ }
+ 
++/* Estimate a switch exposure, not the opponent's selected action. Only
++ * previously sent-out reserve species are inspected; unseen reserves are
++ * represented by a small generic immunity risk. Never inspect enemy action
++ * buffers, reserve moves, abilities or RNG. Ordinary one-trainer doubles. */
++static u32 SGTacticalSwitchExposure(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!IsOnPlayerSide(actor) || IsOnPlayerSide(foe) || !gBattleStruct
++        || gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || !(gBattleTypeFlags & BATTLE_TYPE_TRAINER)
++        || (gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS))
++        || IsBattleMoveStatus(move) || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || gBattleMons[foe].volatiles.multipleTurns || gBattleMons[foe].volatiles.rechargeTimer)
++        return 0;
++    if (CountUsablePartyMons(foe) <= 0) return 0;
++    enum Type type = GetMoveType(move);
++    if (type <= TYPE_NONE || type >= TYPE_STELLAR) return 0;
++    u32 exposure = 0;
++    /* No assumption that an unseen slot is a particular species. */
++    for (enum Type t = TYPE_NORMAL; t < TYPE_STELLAR; t++)
++        if (t != TYPE_MYSTERY && !GetTypeModifier(type, t)) { exposure = 10; break; }
++    struct Pokemon *party = GetBattlerParty(foe);
++    for (u32 i = 0; i < PARTY_SIZE; i++)
++    {
++        if (i == gBattlerPartyIndexes[foe] || i == gBattlerPartyIndexes[foe ^ 2]
++            || !gBattleStruct->partyState[GetBattlerSide(foe)][i].sentOut) continue;
++        u32 species = GetMonData(&party[i], MON_DATA_SPECIES_OR_EGG);
++        if (!species || species >= NUM_SPECIES || species == SPECIES_EGG
++            || !GetMonData(&party[i], MON_DATA_HP)) continue;
++        enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
++        if (types[0] <= TYPE_NONE || types[0] >= TYPE_STELLAR
++            || types[1] <= TYPE_NONE || types[1] >= TYPE_STELLAR) continue;
++        uq4_12_t mod = SGTacticalTypeModifier(type, types);
++        /* Base typing only: form/ability/item changes remain uncertain. */
++        if (!mod) return 30;
++        if (mod < UQ_4_12(1.0) && exposure < 15) exposure = 15;
++    }
++    return exposure;
++}
++
++/* Metadata-driven chance of an opposing hit lowering the offensive stat
++ * used by our candidate. Use the strongest opportunity, never sum mutually
++ * exclusive moves. This is a bounded preference, not a simulated roll. */
++static u32 SGTacticalOffenseDropChance(enum BattlerId source, enum BattlerId victim, enum Move attack, enum Stat stat)
++{
++    if (gBattleMons[victim].statStages[stat] == 0
++        || SGTacticalTrait(victim, ABILITY_CONTRARY)
++        || SGTacticalTrait(victim, ABILITY_CLEAR_BODY) || SGTacticalTrait(victim, ABILITY_WHITE_SMOKE)
++        || SGTacticalTrait(victim, ABILITY_FULL_METAL_BODY) || SGTacticalTrait(victim, ABILITY_MIRROR_ARMOR)
++        || (stat == STAT_ATK && SGTacticalTrait(victim, ABILITY_HYPER_CUTTER))) return 0;
++    u32 chance = 0;
++    for (u32 i = 0; i < GetMoveAdditionalEffectCount(attack); i++)
++    {
++        const struct AdditionalEffect *e = GetMoveAdditionalEffectById(attack, i);
++        if (e->self || e->onlyIfTargetRaisedStats || e->onChargeTurnOnly || e->preAttackEffect) continue;
++        bool32 one = e->moveEffect == (stat == STAT_ATK ? MOVE_EFFECT_ATK_MINUS_1 : MOVE_EFFECT_SP_ATK_MINUS_1);
++        bool32 two = e->moveEffect == (stat == STAT_ATK ? MOVE_EFFECT_ATK_MINUS_2 : MOVE_EFFECT_SP_ATK_MINUS_2);
++        if (!one && !two) continue;
++        if (e->chance && (SGTacticalTrait(source, ABILITY_SHEER_FORCE)
++            || SGTacticalTrait(victim, ABILITY_SHIELD_DUST) || SGTacticalHeld(victim, HOLD_EFFECT_COVERT_CLOAK))) continue;
++        u32 c = e->chance ? e->chance : 100;
++        if (e->chance && SGTacticalTrait(source, ABILITY_SERENE_GRACE)) c *= 2;
++        if (e->chance && (gSideStatuses[GetBattlerSide(source)] & SIDE_STATUS_RAINBOW)) c *= 2;
++        if (c > 100) c = 100;
++        /* One stage is a smaller exposure than two; Simple amplifies it. */
++        if (one && !SGTacticalTrait(victim, ABILITY_SIMPLE)) c = (c + 1) / 2;
++        if (c > chance) chance = c;
++    }
++    return chance;
++}
++
++static u32 SGTacticalOffenseDropExposure(enum BattlerId actor, enum Move move)
++{
++    if (!IsOnPlayerSide(actor) || gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || IsBattleMoveStatus(move) || gBattleMons[actor].volatiles.substitute) return 0;
++    enum Stat stat = GetMoveCategory(move) == DAMAGE_CATEGORY_PHYSICAL ? STAT_ATK : STAT_SPATK;
++    enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
++    u32 worst = 0;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        enum Type types[3]; GetBattlerTypes(foe, FALSE, types);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)
++                || !SGTacticalRecoveryEarly(actor, foe, move, m)) continue;
++            u32 c = SGTacticalOffenseDropChance(foe, actor, m, stat);
++            if (!c || !SGTacticalDamage(foe, actor, m, types, own)) continue;
++            c = c * SGTacticalAccuracy(foe, actor, m) / 100;
++            if (c > worst) worst = c;
++        }
++    }
++    return worst / 4; /* at most 25% preference; no guarantee or HP rewrite */
++}
++
+ static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
+                                const struct SGTacticalPlan *plan)
+ {
+@@ -4424,6 +4519,8 @@
+         || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.rechargeTimer
+         || gBattleMons[partner].volatiles.multipleTurns
+         || SGTacticalRedirectRisk(partner, foe, plan->move)
++        || SGTacticalSwitchExposure(partner, foe, plan->move) >= 30
++        || SGTacticalOffenseDropExposure(partner, plan->move) >= 15
+         || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+@@ -5593,6 +5690,13 @@
+             }
+             else if (score) score = 1 + score / 4;
+         }
++        if (!single && score)
++        {
++            u32 exposure = spread ? 0 : SGTacticalSwitchExposure(battler, foe, move);
++            u32 drop = SGTacticalOffenseDropExposure(battler, move);
++            if (exposure) score = 1 + (score - 1) * (100 - exposure) / 100;
++            if (drop) score = 1 + (score - 1) * (100 - drop) / 100;
++        }
+         /* A slower move may never execute. Keep a nonzero fallback if
+          * every choice is dangerous; do not claim the attack prevents a KO. */
+         u32 early = !single && score ? SGTacticalEarlyPressure(battler, move, info->monTypes) : 0;
