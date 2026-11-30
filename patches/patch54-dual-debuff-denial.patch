@@ -1,0 +1,238 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3381,11 +3381,12 @@
+     if (paralysis)
+         return other / (GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4) < speed;
+     int stage = gBattleMons[foe].statStages[STAT_SPEED];
+-    if (stage < 2 || stage > MAX_STAT_STAGE) return FALSE;
+-    /* Undo current stage, then apply the actual two-stage decrease. */
+-    u32 reduced = other * gStatStageRatios[stage][1] * gStatStageRatios[stage - 2][0]
+-        / (gStatStageRatios[stage][0] * gStatStageRatios[stage - 2][1]);
+-    return reduced < speed;
++    if (stage <= 0 || stage > MAX_STAT_STAGE) return FALSE;
++    /* Forecast the native ratio before weather/items/Tailwind and divisions.
++     * Simple doubles the proposed stage drop; clamp at the native floor. */
++    int drop = SGTacticalTrait(foe, ABILITY_SIMPLE) ? 4 : 2;
++    u32 reduced = SGTacticalEffectiveSpeedAtStage(foe, stage > drop ? stage - drop : 0);
++    return reduced && reduced < speed;
+ }
+ 
+ /* Read-only denial prediction. Estimate the worst percent of a live owned
+@@ -3646,11 +3647,26 @@
+  * arithmetic, native stage ratios and each foe's worst available hit.
+  * Other damage categories, earlier hits, pending and residual costs stay
+  * intact. This only awards a preference, never a guarantee of survival. */
+-static bool32 SGTacticalDebuffRescue(enum BattlerId actor, enum BattlerId foe, enum Move move)
++static u32 SGTacticalLoweredOffense(enum BattlerId foe, enum Stat stat, int drop)
++{
++    int stage = gBattleMons[foe].statStages[stat];
++    if (stage <= 0 || stage > MAX_STAT_STAGE) return 0;
++    int after = stage > drop ? stage - drop : 0;
++    u32 base = stat == STAT_ATK ? gBattleMons[foe].attack : gBattleMons[foe].spAttack;
++    u32 lowered = base * gStatStageRatios[after][0] / gStatStageRatios[after][1];
++    return lowered < SGTacticalStat(foe, stat) ? lowered : 0;
++}
++
++/* 2: immediate rescue; 1: preventive two-turn crossover; 0: neither.
++ * For dual reductions, model the two categories separately. A zero override
++ * means no credited decrease. Never assume either stat change succeeds. */
++static u32 SGTacticalDebuffForecast(enum BattlerId actor, enum BattlerId foe, enum Move move)
+ {
+     enum BattleMoveEffects effect = GetMoveEffect(move);
+-    bool32 physical = effect == EFFECT_ATTACK_DOWN || effect == EFFECT_ATTACK_DOWN_2;
+-    if (!physical && effect != EFFECT_SPECIAL_ATTACK_DOWN && effect != EFFECT_SPECIAL_ATTACK_DOWN_2) return FALSE;
++    bool32 both = effect == EFFECT_NOBLE_ROAR;
++    bool32 physical = both || effect == EFFECT_ATTACK_DOWN || effect == EFFECT_ATTACK_DOWN_2;
++    bool32 special = both || effect == EFFECT_SPECIAL_ATTACK_DOWN || effect == EFFECT_SPECIAL_ATTACK_DOWN_2;
++    if (!physical && !special) return 0;
+     if (SGTacticalAccuracy(actor, foe, move) != 100 || GetActiveGimmick(foe) != GIMMICK_NONE
+         || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+         || SGTacticalConfusionHit(actor)) return FALSE;
+@@ -3659,18 +3675,16 @@
+     if (GetMovePriority(move) > 0 && ((gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)
+         || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY) || SGTacticalSideTrait(foe, ABILITY_DAZZLING)
+         || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL))) return FALSE;
+-    enum Stat stat = physical ? STAT_ATK : STAT_SPATK;
+-    int stage = gBattleMons[foe].statStages[stat];
+     int drop = (effect == EFFECT_ATTACK_DOWN_2 || effect == EFFECT_SPECIAL_ATTACK_DOWN_2) ? 2 : 1;
+-    if (stage <= 0 || stage > MAX_STAT_STAGE) return FALSE;
+-    int afterStage = stage > drop ? stage - drop : 0;
+-    u32 base = physical ? gBattleMons[foe].attack : gBattleMons[foe].spAttack;
+-    u32 lowered = base * gStatStageRatios[afterStage][0] / gStatStageRatios[afterStage][1];
+-    if (!lowered || lowered >= SGTacticalStat(foe, stat)) return FALSE;
++    u32 loweredPhysical = physical && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER)
++        ? SGTacticalLoweredOffense(foe, STAT_ATK, drop) : 0;
++    u32 loweredSpecial = special ? SGTacticalLoweredOffense(foe, STAT_SPATK, drop) : 0;
++    if (!loweredPhysical && !loweredSpecial) return 0;
+     enum Type own[3], enemy[3];
+     GetBattlerTypes(actor, FALSE, own);
+     if (SGTacticalEarlyPressure(actor, move, own) >= gBattleMons[actor].hp) return FALSE;
+     GetBattlerTypes(foe, FALSE, enemy);
++    u32 forecast = 0;
+     for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
+     {
+         if (!IsBattlerAlive(victim) || SGTacticalTrait(victim, ABILITY_UNAWARE)) continue;
+@@ -3679,7 +3693,7 @@
+         u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
+         u32 worst = t.physical > t.special ? t.physical : t.special, after = 0;
+-        if (!worst || pressure >= 65535 || pressure < hp || pressure < worst) continue;
++        if (!worst || pressure >= 65535 || pressure < worst) continue;
+         /* Do not claim a reduction for a locked charge or an uncertain hit. */
+         if (gBattleMons[foe].volatiles.multipleTurns) continue;
+         for (u32 i = 0; i < MAX_MON_MOVES; i++)
+@@ -3687,8 +3701,8 @@
+             enum Move m = gBattleMons[foe].moves[i];
+             if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
+             u32 hit = SGTacticalDamage(foe, victim, m, enemy, types);
+-            if ((GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL) == physical
+-                && SGTacticalImmediateEffect(m) && !SGTacticalRecoveryEarly(actor, foe, move, m))
++            u32 lowered = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL ? loweredPhysical : loweredSpecial;
++            if (lowered && SGTacticalImmediateEffect(m) && !SGTacticalRecoveryEarly(actor, foe, move, m))
+             {
+                 hit = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types,
+                     SGTacticalMovePower(foe, victim, m), lowered).high;
+@@ -3696,6 +3710,63 @@
+             }
+             if (hit > after) after = hit;
+         }
++        if (after >= worst) continue;
++        u32 reduced = pressure - worst + after;
++        if (pressure >= hp && reduced < hp) return 2;
++        /* Preventive credit only while both actor and victim are currently
++         * survivable; count a known pending hit once, and retain toxic growth.
++         * Repeated pressure is a conditional estimate, not a prediction of
++         * which enemy action or target will be selected. */
++        if (pressure < hp && SGTacticalPressure(actor, own) < gBattleMons[actor].hp)
++        {
++            u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++            u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? gBattleMons[victim].maxHP / 16 + 1 : 0;
++            if (pressure >= due && reduced >= due && pending >= due
++                && 2 * (pressure - due) + pending + extra >= hp
++                && 2 * (reduced - due) + pending + extra < hp) forecast = 1;
++        }
++    }
++    return forecast;
++}
++
++static inline bool32 SGTacticalDebuffRescue(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    return SGTacticalDebuffForecast(actor, foe, move) == 2;
++}
++
++/* A previously admitted Disable can rescue either ally from aggregate
++ * pressure, even if the usual long-horizon control gate would prefer damage.
++ * Other available attacks remain; already committed delayed damage remains. */
++static bool32 SGTacticalDisableRescue(enum BattlerId actor, enum BattlerId foe, u32 denial)
++{
++    if (!denial || SGTacticalAccuracy(actor, foe, MOVE_DISABLE) != 100
++        || gBattleMons[foe].volatiles.multipleTurns
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    enum Move last = gLastMoves[foe];
++    if (SGTacticalRecoveryEarly(actor, foe, MOVE_DISABLE, last)) return FALSE;
++    enum Type own[3], enemy[3];
++    GetBattlerTypes(actor, FALSE, own);
++    GetBattlerTypes(foe, FALSE, enemy);
++    if (SGTacticalEarlyPressure(actor, MOVE_DISABLE, own) >= gBattleMons[actor].hp) return FALSE;
++    for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
++    {
++        if (!IsBattlerAlive(victim)) continue;
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        u32 worst = t.physical > t.special ? t.physical : t.special, after = 0;
++        if (!worst || pressure < hp || pressure >= 65535 || pressure < worst) continue;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (m == last || !SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 hit = SGTacticalDamage(foe, victim, m, enemy, types);
++            if (hit > after) after = hit;
++        }
+         if (after < worst && pressure - worst + after < hp) return TRUE;
+     }
+     return FALSE;
+@@ -3734,7 +3805,9 @@
+     u32 danger = SGTacticalPartnerDanger(battler, foe);
+     bool32 emergency = danger >= 50 && !(gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
+         && SGTacticalEffectiveSpeed(battler) > SGTacticalEffectiveSpeed(foe);
+-    bool32 newDrop = move == MOVE_FEATHER_DANCE || move == MOVE_BABY_DOLL_EYES || move == MOVE_CONFIDE;
++    bool32 newDrop = move == MOVE_FEATHER_DANCE || move == MOVE_BABY_DOLL_EYES || move == MOVE_CONFIDE
++        || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_PLAY_NICE
++        || move == MOVE_NOBLE_ROAR || move == MOVE_TEARFUL_LOOK;
+     if (move == MOVE_BABY_DOLL_EYES && ((gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)
+         || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY) || SGTacticalSideTrait(foe, ABILITY_DAZZLING)
+         || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL))) return 0;
+@@ -3748,8 +3821,11 @@
+      * shorter damage horizon. This is conditional on sampled action order. */
+     bool32 tauntRecovery = move == MOVE_TAUNT && SGTacticalTauntRecoveryPayoff(battler, foe, bestDamage);
+     bool32 tauntPayoff = move == MOVE_TAUNT && (tauntRecovery || SGTacticalCommittedBonus(battler, foe, move, 1) > 1);
++    u32 disable = move == MOVE_DISABLE && GetMoveEffect(move) == EFFECT_DISABLE
++        ? SGTacticalDenial(battler, foe, move) : 0;
++    bool32 disableRescue = disable && SGTacticalDisableRescue(battler, foe, disable);
+     if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)
+-        && !toxicPayoff && !tauntPayoff && !newDrop) return 0;
++        && !toxicPayoff && !tauntPayoff && !newDrop && !disableRescue) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+     u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
+     u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
+@@ -3833,7 +3909,8 @@
+     else if ((move == MOVE_ENCORE && effect == EFFECT_ENCORE)
+         || (move == MOVE_DISABLE && effect == EFFECT_DISABLE))
+     {
+-        value = SGTacticalDenial(battler, foe, move);
++        if (disableRescue) return 15300;
++        value = move == MOVE_DISABLE ? disable : SGTacticalDenial(battler, foe, move);
+     }
+     else if (move == MOVE_TAUNT && effect == EFFECT_TAUNT)
+     {
+@@ -3880,15 +3957,20 @@
+             || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
+             || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return 0;
+         if ((((move == MOVE_CHARM || move == MOVE_FEATHER_DANCE) && effect == EFFECT_ATTACK_DOWN_2)
+-             || (move == MOVE_BABY_DOLL_EYES && effect == EFFECT_ATTACK_DOWN))
++             || ((move == MOVE_BABY_DOLL_EYES || move == MOVE_PLAY_NICE) && effect == EFFECT_ATTACK_DOWN))
+             && (atk > spa || newDrop) && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))
+             { stat = STAT_ATK; value = atk > spa ? (effect == EFFECT_ATTACK_DOWN_2 ? 64 : 44) : 0; }
+         else if (move == MOVE_CONFIDE && effect == EFFECT_SPECIAL_ATTACK_DOWN)
+             { stat = STAT_SPATK; value = spa > atk ? 44 : 0; }
+-        else if (move == MOVE_EERIE_IMPULSE && effect == EFFECT_SPECIAL_ATTACK_DOWN_2 && spa > atk
++        else if (move == MOVE_EERIE_IMPULSE && effect == EFFECT_SPECIAL_ATTACK_DOWN_2
+             && !SGTacticalType(types, TYPE_GROUND) && !SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD)
+             && !SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) && !SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))
+-            { stat = STAT_SPATK; value = 64; }
++            { stat = STAT_SPATK; value = spa > atk ? 64 : 0; }
++        else if ((move == MOVE_NOBLE_ROAR || move == MOVE_TEARFUL_LOOK) && effect == EFFECT_NOBLE_ROAR
++            && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER)
++            && gBattleMons[foe].statStages[STAT_ATK] >= DEFAULT_STAT_STAGE
++            && gBattleMons[foe].statStages[STAT_SPATK] >= DEFAULT_STAT_STAGE)
++            { stat = STAT_ATK; value = 54; }
+         else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && stageFlip)
+             { stat = STAT_SPEED; value = 54; }
+         else if (move == MOVE_SCREECH && effect == EFFECT_DEFENSE_DOWN_2
+@@ -3901,7 +3983,9 @@
+         if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
+         if (newDrop)
+         {
+-            if (SGTacticalDebuffRescue(battler, foe, move)) return 15500;
++            u32 forecast = SGTacticalDebuffForecast(battler, foe, move);
++            if (forecast == 2) return 15500;
++            if (forecast == 1) return 11800;
+             if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
+         }
+     }
+@@ -3996,7 +4080,9 @@
+         if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
+     }
+     if ((move == MOVE_ENCORE || move == MOVE_DISABLE || move == MOVE_TOXIC || move == MOVE_TAUNT
+-         || move == MOVE_BABY_DOLL_EYES || move == MOVE_FEATHER_DANCE || move == MOVE_CONFIDE)
++         || move == MOVE_BABY_DOLL_EYES || move == MOVE_FEATHER_DANCE || move == MOVE_CONFIDE
++         || move == MOVE_CHARM || move == MOVE_EERIE_IMPULSE || move == MOVE_PLAY_NICE
++         || move == MOVE_NOBLE_ROAR || move == MOVE_TEARFUL_LOOK)
+         && SGTacticalPartnerHit(battler, foe, plan) >= gBattleMons[foe].hp)
+         return score / 4;
+     if (!IsBattleMoveStatus(move))
