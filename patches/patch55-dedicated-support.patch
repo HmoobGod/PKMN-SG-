@@ -1,0 +1,228 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2981,7 +2981,7 @@
+  * weather/trait boosts precede item, Tailwind, paralysis and Swamp. No
+  * AI ability cache, badge query, or native item assertion. Raw traits may
+  * be suppressed; omitted conditional speed abilities are not exact bounds. */
+-static u32 SGTacticalEffectiveSpeedWithWind(enum BattlerId actor, int stage, bool32 prospectiveWind)
++static u32 SGTacticalEffectiveSpeedForecast(enum BattlerId actor, int stage, bool32 prospectiveWind, bool32 prospectiveParalysis)
+ {
+     if (stage < 0 || stage > MAX_STAT_STAGE) return 0;
+     u32 base = gBattleMons[actor].speed;
+@@ -3006,11 +3006,16 @@
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_IRON_BALL)) speed /= 2;
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_CHOICE_SCARF) && GetActiveGimmick(actor) != GIMMICK_DYNAMAX) speed = speed * 150 / 100;
+     if (prospectiveWind || (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_TAILWIND)) speed *= 2;
+-    if ((gBattleMons[actor].status1 & STATUS1_PARALYSIS) && !SGTacticalTrait(actor, ABILITY_QUICK_FEET)) speed /= GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4;
++    if ((prospectiveParalysis || (gBattleMons[actor].status1 & STATUS1_PARALYSIS)) && !SGTacticalTrait(actor, ABILITY_QUICK_FEET)) speed /= GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4;
+     if (gSideStatuses[GetBattlerSide(actor)] & SIDE_STATUS_SWAMP) speed /= 4;
+     return speed;
+ }
+ 
++static u32 SGTacticalEffectiveSpeedWithWind(enum BattlerId actor, int stage, bool32 prospectiveWind)
++{
++    return SGTacticalEffectiveSpeedForecast(actor, stage, prospectiveWind, FALSE);
++}
++
+ static u32 SGTacticalEffectiveSpeedAtStage(enum BattlerId actor, int stage)
+ {
+     return SGTacticalEffectiveSpeedWithWind(actor, stage, FALSE);
+@@ -3374,19 +3379,21 @@
+ 
+ /* Compare action order before/after a speed change. Ties are uncertain;
+  * do not treat a tie as a guaranteed improvement in the new order. */
++static u32 SGTacticalLoweredSpeed(enum BattlerId foe, bool32 paralysis)
++{
++    int stage = gBattleMons[foe].statStages[STAT_SPEED];
++    if (stage < 0 || stage > MAX_STAT_STAGE) return 0;
++    if (paralysis) return SGTacticalEffectiveSpeedForecast(foe, stage, FALSE, TRUE);
++    int drop = SGTacticalTrait(foe, ABILITY_SIMPLE) ? 4 : 2;
++    return SGTacticalEffectiveSpeedAtStage(foe, stage > drop ? stage - drop : 0);
++}
++
+ static bool32 SGTacticalSlowFlip(enum BattlerId actor, enum BattlerId foe, bool32 paralysis)
+ {
+     u32 speed = SGTacticalEffectiveSpeed(actor), other = SGTacticalEffectiveSpeed(foe);
+     if ((gFieldStatuses & STATUS_FIELD_TRICK_ROOM) || !speed || other < speed) return FALSE;
+-    if (paralysis)
+-        return other / (GetConfig(B_PARALYSIS_SPEED) >= GEN_7 ? 2 : 4) < speed;
+-    int stage = gBattleMons[foe].statStages[STAT_SPEED];
+-    if (stage <= 0 || stage > MAX_STAT_STAGE) return FALSE;
+-    /* Forecast the native ratio before weather/items/Tailwind and divisions.
+-     * Simple doubles the proposed stage drop; clamp at the native floor. */
+-    int drop = SGTacticalTrait(foe, ABILITY_SIMPLE) ? 4 : 2;
+-    u32 reduced = SGTacticalEffectiveSpeedAtStage(foe, stage > drop ? stage - drop : 0);
+-    return reduced && reduced < speed;
++    u32 reduced = SGTacticalLoweredSpeed(foe, paralysis);
++    return reduced && reduced < speed && reduced < other;
+ }
+ 
+ /* Read-only denial prediction. Estimate the worst percent of a live owned
+@@ -3790,12 +3797,102 @@
+     return SGTacticalPressure(actor, types) < gBattleMons[actor].hp;
+ }
+ 
++/* A speed drop can increase Gyro Ball's damage even as it decreases
++ * Electro Ball's power. Keep the worse of before/after for each available
++ * move, preserve every other foe and fixed pressure, and check both allies.
++ * No credit for a speculative reduction in damage or action order. */
++static bool32 SGTacticalSlowSafe(enum BattlerId actor, enum BattlerId foe, bool32 paralysis)
++{
++    u32 speed = SGTacticalLoweredSpeed(foe, paralysis);
++    if (!speed) return FALSE;
++    enum Type enemy[3];
++    GetBattlerTypes(foe, FALSE, enemy);
++    for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
++    {
++        if (victim != actor && (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || victim != (actor ^ 2))) continue;
++        if (!IsBattlerAlive(victim)) continue;
++        enum Type own[3];
++        GetBattlerTypes(victim, FALSE, own);
++        u32 incoming = SGTacticalPressure(victim, own);
++        if (incoming >= 65535) return FALSE;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        u32 before = t.physical > t.special ? t.physical : t.special, worst = before;
++        u32 victimSpeed = SGTacticalEffectiveSpeed(victim);
++        if (!victimSpeed) return FALSE;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 power;
++            if (GetMoveEffect(m) == EFFECT_GYRO_BALL)
++            {
++                power = 25 * victimSpeed / speed + 1;
++                if (power > 150) power = 150;
++            }
++            else if (GetMoveEffect(m) == EFFECT_ELECTRO_BALL)
++            {
++                u32 ratio = speed / victimSpeed;
++                power = ratio >= 4 ? 150 : ratio == 3 ? 120 : ratio == 2 ? 80 : ratio == 1 ? 60 : 40;
++            }
++            else continue;
++            u32 hit = SGTacticalDamageRangePower(foe, victim, m, enemy, own, power).high;
++            if (hit > worst) worst = hit;
++        }
++        u32 boosted = incoming + worst - before;
++        u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++        if (boosted > incoming && (boosted >= gBattleMons[victim].hp
++            || (pending > due && boosted + pending - due >= gBattleMons[victim].hp))) return FALSE;
++    }
++    return TRUE;
++}
++
++/* Support-only doubles may assist a live ally with a PP-backed ordinary
++ * damaging option. This is a possible follow-up, never a receipt or a KO
++ * prediction; native masks and execution still govern the partner's turn. */
++static struct SGTacticalRange SGTacticalPlainRange(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                             const enum Type ownTypes[3]);
++static u32 SGTacticalTeamFollowupCategories(enum BattlerId actor, enum BattlerId foe)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || !IsBattlerAlive(partner)
++        || (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.rechargeTimer
++        || gBattleMons[partner].volatiles.multipleTurns) return 0;
++    enum Type types[3];
++    GetBattlerTypes(partner, FALSE, types);
++    u32 categories = 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[partner].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(partner, i) || !SGTacticalPlainRange(partner, foe, m, types).high) continue;
++        if (GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL) categories |= 1;
++        if (GetMoveCategory(m) == DAMAGE_CATEGORY_SPECIAL) categories |= 2;
++    }
++    return categories;
++}
++
++static bool32 SGTacticalTeamFollowup(enum BattlerId actor, enum BattlerId foe)
++{
++    return SGTacticalTeamFollowupCategories(actor, foe) != 0;
++}
++
++static bool32 SGTacticalSupportReady(enum BattlerId actor, enum Move move)
++{
++    if ((gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor)) return FALSE;
++    enum Type types[3];
++    GetBattlerTypes(actor, FALSE, types);
++    return SGTacticalEarlyPressure(actor, move, types) < gBattleMons[actor].hp;
++}
++
+ static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                              const enum Type types[3], u32 bestDamage)
+ {
+-    /* Only selected-opponent moves, and only when there is a viable attack
+-     * to follow. Never loop on a status-only moveset or repeat a failed move. */
+-    if (!bestDamage || bestDamage >= gBattleMons[foe].hp
++    /* In singles retain the existing attack-follow-up gate. In doubles a
++     * dedicated support user may instead enable a viable partner attack. */
++    bool32 teamSupport = !bestDamage && move != MOVE_NONE && move < MOVES_COUNT && IsBattleMoveStatus(move)
++        && SGTacticalTeamFollowup(battler, foe) && SGTacticalSupportReady(battler, move);
++    if ((!bestDamage && !teamSupport) || bestDamage >= gBattleMons[foe].hp
+         || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+         || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
+         || SGTacticalStatusBlocked(foe, move, types)
+@@ -3883,6 +3980,7 @@
+             if (move == MOVE_THUNDER_WAVE && (SGTacticalType(types, TYPE_GROUND)
+                 || SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_VOLT_ABSORB)
+                 || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE))) return 0;
++            if (!SGTacticalSlowSafe(battler, foe, TRUE)) return 0;
+             value = speedFlip ? 68 : 24;
+             break;
+         case MOVE_WILL_O_WISP:
+@@ -3971,13 +4069,14 @@
+             && gBattleMons[foe].statStages[STAT_ATK] >= DEFAULT_STAT_STAGE
+             && gBattleMons[foe].statStages[STAT_SPATK] >= DEFAULT_STAT_STAGE)
+             { stat = STAT_ATK; value = 54; }
+-        else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && stageFlip)
++        else if (move == MOVE_SCARY_FACE && effect == EFFECT_SPEED_DOWN_2 && stageFlip && SGTacticalSlowSafe(battler, foe, FALSE))
+             { stat = STAT_SPEED; value = 54; }
+         else if (move == MOVE_SCREECH && effect == EFFECT_DEFENSE_DOWN_2
+-            && SGTacticalStat(battler, STAT_ATK) > SGTacticalStat(battler, STAT_SPATK) && !SGTacticalTrait(foe, ABILITY_BIG_PECKS))
++            && (teamSupport ? (SGTacticalTeamFollowupCategories(battler, foe) & 1) : SGTacticalStat(battler, STAT_ATK) > SGTacticalStat(battler, STAT_SPATK))
++            && !SGTacticalTrait(foe, ABILITY_BIG_PECKS))
+             { stat = STAT_DEF; value = 42; }
+         else if ((move == MOVE_FAKE_TEARS || move == MOVE_METAL_SOUND) && effect == EFFECT_SPECIAL_DEFENSE_DOWN_2
+-            && SGTacticalStat(battler, STAT_SPATK) > SGTacticalStat(battler, STAT_ATK))
++            && (teamSupport ? (SGTacticalTeamFollowupCategories(battler, foe) & 2) : SGTacticalStat(battler, STAT_SPATK) > SGTacticalStat(battler, STAT_ATK)))
+             { stat = STAT_SPDEF; value = 42; }
+         else return 0;
+         if (gBattleMons[foe].statStages[stat] < DEFAULT_STAT_STAGE) return 0;
+@@ -4440,6 +4539,7 @@
+     u32 side = gSideStatuses[GetBattlerSide(battler)];
+     bool32 doubles = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) != 0;
+     bool32 ally = doubles && partner < gBattlersCount && IsBattlerAlive(partner);
++    bool32 teamSupport = !direct && ally && SGTacticalTeamFollowup(battler, foe) && SGTacticalSupportReady(battler, move);
+     enum BattleMoveEffects effect = GetMoveEffect(move);
+     if (move == MOVE_HELPING_HAND && effect == EFFECT_HELPING_HAND && kind == TARGET_ALLY
+         && ally && partnerHit && partnerHit < foeHP && partnerHit * 3 / 2 >= foeHP
+@@ -4452,7 +4552,7 @@
+     *target = battler;
+     if ((move == MOVE_RECOVER && effect == EFFECT_RESTORE_HP) || (move == MOVE_ROOST && effect == EFFECT_ROOST))
+     {
+-        if (!direct || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
++        if ((!direct && !teamSupport) || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
+             || gBattleMons[battler].volatiles.healBlock) return 0;
+         if (direct < foeHP && SGTacticalRecoveryRescue(battler, move, info->monTypes, incoming)) return 14500;
+         bool32 preventiveTypesKnown = TRUE;
+@@ -4494,7 +4594,7 @@
+      * must cross from unsafe to survivable, or the ordinary gate remains. */
+     bool32 physicalScreen = move == MOVE_REFLECT && effect == EFFECT_REFLECT;
+     bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
+-    if (direct && direct < foeHP && (physicalScreen || specialScreen)
++    if ((direct || teamSupport) && direct < foeHP && (physicalScreen || specialScreen)
+         && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+         && !(plan && plan->move == move)
+         && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+@@ -4533,7 +4633,8 @@
+         u32 hit = t.physical > t.special ? t.physical : t.special;
+         if (hit && incoming >= hit && incoming + (incoming - hit) < hp) return 11500;
+     }
+-    if (!durable || partnerHit >= foeHP || SGTacticalConfusionHit(battler) >= hp) return 0;
++    if ((!durable && !(teamSupport && incoming < hp && (physicalScreen || specialScreen || move == MOVE_TAILWIND)))
++        || partnerHit >= foeHP || SGTacticalConfusionHit(battler) >= hp) return 0;
+     u32 physicalThreat = 0, specialThreat = 0;
+     if (move == MOVE_REFLECT || move == MOVE_LIGHT_SCREEN)
+     {
