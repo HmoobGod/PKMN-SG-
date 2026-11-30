@@ -1,0 +1,80 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4411,29 +4411,67 @@
+     return FALSE;
+ }
+ 
+-/* Compare full immediate pressure before/after a timely screen. Preserve
+- * the other damage category, slower action uncertainty, and nonpreventable
+- * pressure. A rescue is a modeled survival crossover, not a guarantee. */
++/* A known legal screen-removing option makes a side-wide rescue forecast
++ * unreliable for either ally, even if its user targets the other slot. */
++static bool32 SGTacticalScreenBreaker(enum BattlerId foe)
++{
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        if (GetMoveEffect(m) == EFFECT_DEFOG) return TRUE;
++        for (u32 j = 0; j < GetMoveAdditionalEffectCount(m); j++)
++            if (GetMoveAdditionalEffectById(m, j)->moveEffect == MOVE_EFFECT_BREAK_SCREEN) return TRUE;
++    }
++    return FALSE;
++}
++
++/* Preserve the maximum earlier or uncertain hit from each foe, even when
++ * a different, slower move of the same category is its largest threat.
++ * Use native-derived ordering, not just speed or base positive priority. */
+ static bool32 SGTacticalScreenForecast(enum BattlerId actor, enum BattlerId victim, bool32 physical, bool32 preventive)
+ {
+-    if (gFieldStatuses & STATUS_FIELD_TRICK_ROOM || SGTacticalConfusionHit(actor)) return FALSE;
++    enum Move screen = physical ? MOVE_REFLECT : MOVE_LIGHT_SCREEN;
++    if (!IsBattlerAlive(actor) || !IsBattlerAlive(victim)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || SGTacticalConfusionHit(actor)
++        || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
+     u32 hp = gBattleMons[victim].hp;
+     u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalConfusionPressure(victim) + SGTacticalResidualCost(victim);
+     u32 before = fixed, after = fixed;
+-    u32 speed = SGTacticalEffectiveSpeed(actor);
+-    if (!hp || !speed || fixed >= hp) return FALSE;
++    enum Type own[3];
++    GetBattlerTypes(victim, FALSE, own);
++    if (!hp || fixed >= hp || SGTacticalPressure(victim, own) >= 65535) return FALSE;
+     for (enum BattlerId foe = 1; foe < gBattlersCount && foe < 4; foe += 2)
+     {
+         if (!IsBattlerAlive(foe)) continue;
++        if (SGTacticalScreenBreaker(foe)) return FALSE;
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
+         before += t.physical > t.special ? t.physical : t.special;
+-        if (speed > SGTacticalEffectiveSpeed(foe) && !SGTacticalFoePositivePriority(foe)
+-            && !SGTacticalTrait(foe, ABILITY_INFILTRATOR) && !SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++        if (!SGTacticalTrait(foe, ABILITY_INFILTRATOR) && !SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
+             && !SGTacticalTrait(foe, ABILITY_TIDAL_DEITY))
+         {
++            enum Type enemy[3];
++            GetBattlerTypes(foe, FALSE, enemy);
++            u32 earlier = 0;
++            enum Move locked = gLockedMoves[foe];
++            bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++                && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            {
++                enum Move m = gBattleMons[foe].moves[i];
++                if ((charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))
++                    || !SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalRecoveryEarly(actor, foe, screen, m)) continue;
++                if (GetMoveCategory(m) != (physical ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)) continue;
++                u32 hit = SGTacticalDamage(foe, victim, m, enemy, own);
++                if (hit > earlier) earlier = hit;
++            }
+             uq4_12_t factor = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) ? UQ_4_12(0.667) : UQ_4_12(0.5);
+-            if (physical) t.physical = uq4_12_multiply_by_int_half_down(factor, t.physical);
+-            else t.special = uq4_12_multiply_by_int_half_down(factor, t.special);
++            u32 reduced = uq4_12_multiply_by_int_half_down(factor, physical ? t.physical : t.special);
++            if (earlier > reduced) reduced = earlier;
++            if (physical) t.physical = reduced;
++            else t.special = reduced;
+         }
+         after += t.physical > t.special ? t.physical : t.special;
+     }
