@@ -1,0 +1,68 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3392,6 +3392,10 @@
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move) || !GetMovePower(move)) return FALSE;
+     enum MoveTarget target = GetBattlerMoveTargetType(foe, move);
+     if (target != TARGET_SELECTED && target != TARGET_BOTH && target != TARGET_FOES_AND_ALLY) return FALSE;
++    /* Dual-purpose moves damage opposing targets even though their native
++     * effect also has an allied healing path. Never admit this effect as
++     * an automatic player move through the threat classifier. */
++    if (target == TARGET_SELECTED && GetMoveEffect(move) == EFFECT_HIT_ENEMY_HEAL_ALLY) return TRUE;
+     if (SGTacticalImmediateEffect(move)) return TRUE;
+     if (SGTacticalChargeEffect(move)) return forecast || SGTacticalChargeReady(foe, move);
+     return forecast && GetMoveEffect(move) == EFFECT_FUTURE_SIGHT;
+@@ -3997,6 +4001,35 @@
+     return SGTacticalEarlyPressure(actor, move, types) < gBattleMons[actor].hp;
+ }
+ 
++static bool32 SGTacticalBeforeThreats(enum BattlerId actor, enum BattlerId foe, enum Move move);
++
++/* Timely sleep can remove a lethal immediate threat even when a damage
++ * option has a shorter horizon. Only award conditional team rescue when
++ * the native move is accurate, the user survives its earlier pressure,
++ * and removing this foe's maximum hit crosses a living ally's threshold.
++ * The caller still applies all native-derived sleep/status blockers. */
++static bool32 SGTacticalSleepRescue(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe ^ 2)
++        || GetMoveEffect(move) != EFFECT_NON_VOLATILE_STATUS
++        || GetMoveNonVolatileStatus(move) != MOVE_EFFECT_SLEEP
++        || SGTacticalAccuracy(actor, foe, move) != 100
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(foe) != GIMMICK_NONE
++        || gBattleMons[foe].volatiles.multipleTurns
++        || !SGTacticalSupportReady(actor, move) || !SGTacticalBeforeThreats(actor, foe, move)) return FALSE;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
++        struct SGTacticalThreat threat = SGTacticalReadThreat(foe, victim);
++        u32 hit = threat.physical > threat.special ? threat.physical : threat.special;
++        if (hit && pressure < 65535 && pressure >= hp && pressure >= hit && pressure - hit < hp) return TRUE;
++    }
++    return FALSE;
++}
++
+ static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                              const enum Type types[3], u32 bestDamage)
+ {
+@@ -4034,8 +4067,9 @@
+     u32 disable = move == MOVE_DISABLE && GetMoveEffect(move) == EFFECT_DISABLE
+         ? SGTacticalDenial(battler, foe, move) : 0;
+     bool32 disableRescue = disable && SGTacticalDisableRescue(battler, foe, disable);
++    bool32 sleepRescue = SGTacticalSleepRescue(battler, foe, move);
+     if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)
+-        && !toxicPayoff && !tauntPayoff && !newDrop && !disableRescue) return 0;
++        && !toxicPayoff && !tauntPayoff && !newDrop && !disableRescue && !sleepRescue) return 0;
+     struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
+     u32 atk = threat.known ? threat.physical : SGTacticalStat(foe, STAT_ATK);
+     u32 spa = threat.known ? threat.special : SGTacticalStat(foe, STAT_SPATK);
+@@ -4079,6 +4113,7 @@
+                 || SGTacticalSideTrait(foe, ABILITY_SWEET_VEIL) || SGTacticalHeld(foe, HOLD_EFFECT_CURE_SLP)) return 0;
+             for (u32 i = 0; i < gBattlersCount; i++)
+                 if (IsBattlerAlive(i) && gBattleMons[i].volatiles.uproarTurns) return 0;
++            if (sleepRescue) return 15400;
+             value = 65;
+             /* Denial is more valuable against an immediate threat, provided
+              * we can move first. Do not claim a guaranteed action order. */
