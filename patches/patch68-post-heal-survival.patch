@@ -1,0 +1,205 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3221,6 +3221,11 @@
+         || (SGTacticalTrait(battler, ABILITY_TIDAL_DEITY) && gBattleMons[battler].hp == gBattleMons[battler].maxHP))
+         screen = UQ_4_12(1.0);
+     screen = SGTacticalOther(battler, foe, modifier, screen);
++    /* Native Guardian reduces direct damaging hits by 15%. Raw trait
++     * detection may see a suppressed ability: discount only player damage
++     * estimates, never the incoming survival budget. */
++    if (IsOnPlayerSide(battler) && SGTacticalTrait(foe, ABILITY_GUARDIAN))
++        screen = uq4_12_multiply_half_down(screen, UQ_4_12(0.85));
+     return (struct SGTacticalRange){
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_LO, stab, modifier, ailment, screen),
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_HI, stab, modifier, ailment, screen)
+@@ -3852,7 +3857,7 @@
+     return lowered < SGTacticalStat(foe, stat) ? lowered : 0;
+ }
+ 
+-/* 2: immediate rescue; 1: preventive two-turn crossover; 0: neither.
++/* 2: immediate rescue; 1: preventive two-turn crossover; 3: graded prevention; 0: neither.
+  * For dual reductions, model the two categories separately. A zero override
+  * means no credited decrease. Never assume either stat change succeeds. */
+ static u32 SGTacticalDebuffForecast(enum BattlerId actor, enum BattlerId foe, enum Move move)
+@@ -3862,6 +3867,7 @@
+     bool32 physical = both || effect == EFFECT_ATTACK_DOWN || effect == EFFECT_ATTACK_DOWN_2;
+     bool32 special = both || effect == EFFECT_SPECIAL_ATTACK_DOWN || effect == EFFECT_SPECIAL_ATTACK_DOWN_2;
+     if (!physical && !special) return 0;
++    if ((gBattleTypeFlags & BATTLE_TYPE_DOUBLE) && gSideTimers[GetBattlerSide(foe)].followmeTimer) return 0;
+     if (SGTacticalAccuracy(actor, foe, move) != 100 || GetActiveGimmick(foe) != GIMMICK_NONE
+         || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+         || SGTacticalConfusionHit(actor)) return FALSE;
+@@ -3920,6 +3926,18 @@
+                 && 2 * (pressure - due) + pending + extra >= hp
+                 && 2 * (reduced - due) + pending + extra < hp) forecast = 1;
+         }
++        /* Two active attackers can overwhelm a freshly healed teammate.
++         * Credit a material reduction of aggregate pressure even when the
++         * strict crossover is not established. No promise of survival. */
++        if (!forecast && (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) && gBattlersCount == 4
++            && IsBattlerAlive(foe ^ 2) && pressure > worst
++            && !gSideTimers[GetBattlerSide(foe)].followmeTimer
++            && !SGTacticalHasRecharge() && pressure >= (hp + 1) / 2
++            && worst - after >= (gBattleMons[victim].maxHP + 7u) / 8
++            && reduced < gBattleMons[victim].maxHP)
++        {
++            forecast = 3;
++        }
+     }
+     return forecast;
+ }
+@@ -4308,6 +4326,7 @@
+             u32 forecast = SGTacticalDebuffForecast(battler, foe, move);
+             if (forecast == 2) return 15500;
+             if (forecast == 1) return 11800;
++            if (forecast == 3) return 8800;
+             if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
+         }
+     }
+@@ -4382,6 +4401,19 @@
+     return FALSE;
+ }
+ 
++/* Raw Guardian projection for scoring only; cannot establish a receipt
++ * target, and is skipped if Follow Me can take precedence. */
++static bool32 SGTacticalGuardianProjection(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    return gBattlersCount == 4 && (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        && IsBattlerAlive(foe ^ 2) && !IsBattleMoveStatus(move)
++        && GetBattlerMoveTargetType(actor, move) == TARGET_SELECTED
++        && !gSideTimers[GetBattlerSide(foe)].followmeTimer
++        && !SGTacticalTrait(actor, ABILITY_PROPELLER_TAIL)
++        && !SGTacticalTrait(actor, ABILITY_STALWART)
++        && SGTacticalTrait(foe ^ 2, ABILITY_GUARDIAN);
++}
++
+ static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
+                                const struct SGTacticalPlan *plan)
+ {
+@@ -5132,7 +5164,7 @@
+     {
+         if ((mask & (1u << i)) || !info->currentPp[i]) continue;
+         enum Move hit = info->moves[i];
+-        u32 damage = SGTacticalPlainHit(battler, foe, hit, info->monTypes);
++        u32 damage = SGTacticalRedirectRisk(battler, foe, hit) ? 0 : SGTacticalPlainHit(battler, foe, hit, info->monTypes);
+         if (damage > direct) direct = damage;
+         if (!damage) continue;
+         if (GetMoveCategory(hit) == DAMAGE_CATEGORY_PHYSICAL && damage > physical) physical = damage;
+@@ -5384,6 +5416,39 @@
+     return TRUE;
+ }
+ 
++/* Prior selection is a receipt, not execution. For a joint rescue
++ * preference only, estimate an ordinary capped heal that could occur
++ * before the threatened victim is lost. Do not lower hard early-action
++ * gates or count the heal as already applied. */
++static u32 SGTacticalPriorHealHP(enum BattlerId actor, enum BattlerId foe, enum BattlerId victim,
++                                 const struct SGTacticalPlan *plan, const enum Type types[3])
++{
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    enum BattlerId healer = actor ^ 2;
++    if (!plan || !hp || hp >= maxHP || !IsBattlerAlive(healer)
++        || GetActiveGimmick(healer) != GIMMICK_NONE || GetActiveGimmick(victim) != GIMMICK_NONE
++        || gBattleMons[healer].volatiles.healBlock || gBattleMons[victim].volatiles.healBlock
++        || !SGTacticalAllyHealSafe(healer, actor)) return hp;
++    enum Move m = plan->move;
++    u32 gain;
++    if (m == MOVE_HEAL_PULSE && plan->target == actor && victim == actor
++        && GetMoveEffect(m) == EFFECT_HEAL_PULSE && GetMoveTarget(m) == TARGET_SELECTED
++        && GetBattlerMoveTargetType(healer, m) == TARGET_SELECTED
++        && !gBattleMons[victim].volatiles.substitute && SGTacticalReachable(healer, victim, m))
++        gain = maxHP / 2;
++    else if (m == MOVE_LIFE_DEW && plan->target == healer && (victim == actor || victim == healer)
++        && GetMoveEffect(m) == EFFECT_LIFE_DEW && GetMoveTarget(m) == TARGET_USER
++        && GetBattlerMoveTargetType(healer, m) == TARGET_USER)
++        gain = maxHP / 4;
++    else return hp;
++    bool32 pp = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[healer].moves[i] == m && SGTacticalEnemyMoveAvailable(healer, i)) pp = TRUE;
++    if (!pp || !SGTacticalSupportReady(healer, m) || !SGTacticalBeforeThreats(healer, foe, m)
++        || SGTacticalEarlyPressureFor(healer, victim, m, types) >= hp) return hp;
++    return hp + gain < maxHP ? hp + gain : maxHP;
++}
++
+ static u32 SGTacticalTeamRescueBonus(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                                     u32 low, bool32 fakeOut, const struct SGTacticalPlan *plan)
+ {
+@@ -5413,8 +5478,16 @@
+         u32 pressure = SGTacticalPressure(victim, types), hp = gBattleMons[victim].hp;
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
+         u32 hit = t.physical > t.special ? t.physical : t.special;
+-        if (hit && pressure < 65535 && pressure >= hp && pressure >= hit && pressure - hit < hp)
+-            bonus += 8000;
++        if (hit && pressure < 65535 && pressure >= hp && pressure >= hit)
++        {
++            if (pressure - hit < hp) bonus += 8000;
++            else
++            {
++                u32 healed = SGTacticalPriorHealHP(actor, foe, victim, plan, types);
++                if (healed > hp && pressure >= healed && pressure - hit < healed)
++                    bonus += 4000; /* conditional combined prevention, not a guaranteed rescue */
++            }
++        }
+     }
+     return bonus;
+ }
+@@ -5457,7 +5530,8 @@
+             range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
+         else if (!spread) continue;
+         u32 damage = range.high;
+-        if (!fakeOut && damage > bestDamage) bestDamage = damage;
++        bool32 redirectRisk = !single && !spread && SGTacticalRedirectRisk(battler, foe, move);
++        if (!fakeOut && !redirectRisk && damage > bestDamage) bestDamage = damage;
+         u32 score = SGTacticalDamageScore(range, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
+         if (fakeOut && damage && score < 10000 && !gBattleMons[foe].volatiles.substitute
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+@@ -5495,12 +5569,30 @@
+             }
+         }
+ 
+-        bool32 redirectRisk = !single && !spread && SGTacticalRedirectRisk(battler, foe, move);
+         if (!spread && !redirectRisk) score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
+         if (!single && !spread && score && !redirectRisk)
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
+-        if (redirectRisk && score) score = 1 + score / 4;
++        if (redirectRisk)
++        {
++            /* Score the likely actual recipient, not the requested foe.
++             * The raw ability can be suppressed and execution may change,
++             * so neither a combined KO nor a rescue bonus is credited. */
++            if (SGTacticalGuardianProjection(battler, foe, move))
++            {
++                enum BattlerId guardian = foe ^ 2;
++                struct SGTacticalRange projected = SGTacticalPlainRange(battler, guardian, move, info->monTypes);
++                u32 projectedScore = SGTacticalDamageScore(projected, gBattleMons[guardian].hp,
++                    SGTacticalAccuracy(battler, guardian, move));
++                projectedScore = SGTacticalSurvivalScore(projectedScore, SGTacticalPartnerDanger(battler, guardian));
++                /* Discount; cap at a non-KO preference. Retaliation below
++                 * considers both possible recipients. */
++                score = projectedScore ? 1 + projectedScore / 2 : (score ? 1 : 0);
++                if (score > 4900) score = 4900;
++                if (projected.high > damage) damage = projected.high;
++            }
++            else if (score) score = 1 + score / 4;
++        }
+         /* A slower move may never execute. Keep a nonzero fallback if
+          * every choice is dangerous; do not claim the attack prevents a KO. */
+         u32 early = !single && score ? SGTacticalEarlyPressure(battler, move, info->monTypes) : 0;
+@@ -5510,8 +5602,13 @@
+         // If contact/recoil consumes the remaining reserve, prefer a safe move.
+         u32 reserve = SGTacticalResidualCost(battler) + SGTacticalPendingDamage(battler)
+             + SGTacticalConfusionPressure(battler) + early;
+-        score = SGTacticalCostScore(score, gBattleMons[battler].hp,
+-            SGTacticalRetaliationCost(battler, foe, move, damage, plan), reserve);
++        u32 cost = SGTacticalRetaliationCost(battler, foe, move, damage, plan);
++        if (redirectRisk && SGTacticalGuardianProjection(battler, foe, move))
++        {
++            u32 otherCost = SGTacticalRetaliationCost(battler, foe ^ 2, move, damage, NULL);
++            if (otherCost > cost) cost = otherCost;
++        }
++        score = SGTacticalCostScore(score, gBattleMons[battler].hp, cost, reserve);
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
