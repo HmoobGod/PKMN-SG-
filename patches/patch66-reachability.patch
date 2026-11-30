@@ -1,0 +1,180 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3358,9 +3358,23 @@
+ 
+ /* Native recharge is a current-turn lock, not exhausted PP. The timer
+  * is set to two on execution and decremented at turn cleanup. */
++/* A semi-invulnerable continuation has already paid PP. Other moves
++ * are not current action alternatives while that native lock is active. */
++static bool32 SGTacticalSemiLocked(enum BattlerId battler)
++{
++    enum Move locked = gLockedMoves[battler];
++    return gBattleMons[battler].volatiles.multipleTurns
++        && locked > MOVE_NONE && locked < MOVES_COUNT
++        && GetMoveEffect(locked) == EFFECT_SEMI_INVULNERABLE
++        && gBattleMons[battler].volatiles.semiInvulnerable != STATE_NONE
++        && GetMoveTwoTurnAttackStatus(locked) == gBattleMons[battler].volatiles.semiInvulnerable;
++}
++
+ static bool32 SGTacticalEnemyMoveAvailable(enum BattlerId foe, u32 slot)
+ {
+-    return !gBattleMons[foe].volatiles.rechargeTimer && SGTacticalMovePPAvailable(foe, slot);
++    if (gBattleMons[foe].volatiles.rechargeTimer) return FALSE;
++    if (SGTacticalSemiLocked(foe)) return gBattleMons[foe].moves[slot] == gLockedMoves[foe];
++    return SGTacticalMovePPAvailable(foe, slot);
+ }
+ 
+ /* Enemy-only threat classifications. Charged/delayed forecasts are not
+@@ -3378,13 +3392,19 @@
+ 
+ static bool32 SGTacticalChargeEffect(enum Move move)
+ {
+-    return GetMoveEffect(move) == EFFECT_SOLAR_BEAM || GetMoveEffect(move) == EFFECT_TWO_TURNS_ATTACK;
++    return GetMoveEffect(move) == EFFECT_SOLAR_BEAM || GetMoveEffect(move) == EFFECT_TWO_TURNS_ATTACK
++        || GetMoveEffect(move) == EFFECT_SEMI_INVULNERABLE;
+ }
+ 
+ static bool32 SGTacticalChargeReady(enum BattlerId foe, enum Move move)
+ {
+     if (gBattleMons[foe].volatiles.multipleTurns && gLockedMoves[foe] == move) return TRUE;
+     if (SGTacticalTrait(foe, ABILITY_FLEXIBLE) || SGTacticalActiveHeld(foe, HOLD_EFFECT_POWER_HERB)) return TRUE;
++    /* Native semi-invulnerable moves have status, not weather, metadata. */
++    if (GetMoveEffect(move) == EFFECT_SEMI_INVULNERABLE)
++        return (move == MOVE_DIG && SGTacticalTrait(foe, ABILITY_BURROWER))
++            || (move == MOVE_DIVE && SGTacticalTrait(foe, ABILITY_DIVER))
++            || (move == MOVE_FLY && SGTacticalTrait(foe, ABILITY_FLIER));
+     u32 required = GetMoveTwoTurnAttackWeather(move);
+     if (!required) return FALSE;
+     if (SGTacticalTrait(foe, ABILITY_MEGA_SOL)) return (required & B_WEATHER_SUN_NORMAL) != 0;
+@@ -3394,6 +3414,35 @@
+     return (gBattleWeather & required) != 0;
+ }
+ 
++static bool32 SGTacticalRecoveryEarly(enum BattlerId actor, enum BattlerId foe, enum Move heal, enum Move attack);
++
++/* Scope this to player target scoring, never to the enemy threat model.
++ * Native breakthrough properties are read-only; if AI context is absent
++ * or cached, use only explicit move flags / native sure-hit state. A
++ * locked returning attacker is reachable later only under strict modeled
++ * order, not a speed tie or a possibly interrupted continuation. */
++static bool32 SGTacticalReachable(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    enum SemiInvulnerableState state = gBattleMons[foe].volatiles.semiInvulnerable;
++    if (state == STATE_NONE) return TRUE;
++    if (state == STATE_COMMANDER || state >= SEMI_INVULNERABLE_COUNT) return FALSE;
++    if (gBattleMons[actor].volatiles.battlerWithSureHit == foe + 1) return TRUE;
++    if (gAiLogicData && !gAiLogicData->aiCalcInProgress
++        && BreaksThroughSemiInvulnerablity(actor, foe, move)) return TRUE;
++    if (state == STATE_UNDERGROUND && MoveDamagesUnderground(move)) return TRUE;
++    if (state == STATE_UNDERWATER && MoveDamagesUnderWater(move)) return TRUE;
++    if ((state == STATE_ON_AIR || state == STATE_SKY_DROP)
++        && (MoveDamagesAirborne(move) || MoveDamagesAirborneDoubleDamage(move))) return TRUE;
++    if (!SGTacticalSemiLocked(foe) || state == STATE_SKY_DROP
++        || gBattleMons[foe].volatiles.rechargeTimer || gBattleMons[foe].volatiles.confusionTurns
++        || (gBattleMons[foe].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(foe) != GIMMICK_NONE
++        || (IsBattleMoveStatus(move) && SGTacticalTrait(actor, ABILITY_PRANKSTER))) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    return !SGTacticalRecoveryEarly(foe, actor, gLockedMoves[foe], move);
++}
++
+ static bool32 SGTacticalThreatMove(enum BattlerId foe, enum Move move, bool32 forecast)
+ {
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move) || !GetMovePower(move)) return FALSE;
+@@ -3421,7 +3470,8 @@
+     if (recharge > (next ? 1u : 0u)) { t.known = TRUE; return t; }
+     enum Move locked = gLockedMoves[foe];
+     bool32 charging = !recharge && gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
+-        && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
++        && locked < MOVES_COUNT && SGTacticalChargeEffect(locked)
++        && !(next && SGTacticalSemiLocked(foe));
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+         enum Move m = gBattleMons[foe].moves[i];
+@@ -4062,6 +4112,7 @@
+     if ((!bestDamage && !teamSupport) || bestDamage >= gBattleMons[foe].hp
+         || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+         || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
++        || !SGTacticalReachable(battler, foe, move)
+         || SGTacticalStatusBlocked(foe, move, types)
+         || (GetConfig(B_PRANKSTER_DARK_TYPES) >= GEN_7 && SGTacticalType(types, TYPE_DARK)
+             && SGTacticalTrait(battler, ABILITY_PRANKSTER)))
+@@ -4295,7 +4346,8 @@
+ {
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move)
+         || GetMoveEffect(move) != EFFECT_HIT || GetMoveTarget(move) != TARGET_SELECTED
+-        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED) return (struct SGTacticalRange){0};
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || !SGTacticalReachable(actor, foe, move)) return (struct SGTacticalRange){0};
+     enum Type types[3];
+     GetBattlerTypes(foe, FALSE, types);
+     for (u32 i = 0; i < ARRAY_COUNT(types); i++)
+@@ -4317,6 +4369,7 @@
+         || !IsBattlerAlive(foe) || plan->move == MOVE_NONE || plan->move >= MOVES_COUNT
+         || (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
+         || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.rechargeTimer
++        || gBattleMons[partner].volatiles.multipleTurns
+         || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+@@ -4913,6 +4966,7 @@
+         || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(partner) != GIMMICK_NONE
+         || gBattleMons[actor].volatiles.healBlock || gBattleMons[partner].volatiles.healBlock
+         || gBattleMons[partner].volatiles.substitute
++        || !SGTacticalReachable(actor, partner, move)
+         || gLastMoves[actor] == MOVE_HEAL_PULSE || gLastMoves[actor] == MOVE_FLORAL_HEALING
+         || !SGTacticalTeamFollowup(actor, foe) || !SGTacticalSupportReady(actor, move)
+         || !SGTacticalAllyHealSafe(actor, partner)) return 0;
+@@ -5104,6 +5158,16 @@
+          * have a credible attack that can remove a threatening foe. */
+         if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP
+             || SGTacticalPendingDamage(battler) || SGTacticalConfusionHit(battler) + SGTacticalResidualCost(battler) >= hp) return 0;
++        for (enum BattlerId enemy = 1; enemy < gBattlersCount && enemy < 4; enemy += 2)
++        {
++            if (!IsBattlerAlive(enemy)) continue;
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            {
++                enum Move hit = gBattleMons[enemy].moves[i];
++                if (SGTacticalEnemyMoveAvailable(enemy, i) && SGTacticalThreatMove(enemy, hit, FALSE)
++                    && MoveIgnoresProtect(hit)) return 0;
++            }
++        }
+         return 10000;
+     }
+     /* Emergency team screens should not be subject to the long offensive
+@@ -5111,7 +5175,10 @@
+      * must cross from unsafe to survivable, or the ordinary gate remains. */
+     bool32 physicalScreen = move == MOVE_REFLECT && effect == EFFECT_REFLECT;
+     bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
+-    if ((direct || teamSupport) && direct < foeHP && (physicalScreen || specialScreen)
++    bool32 lockedScreen = (physicalScreen || specialScreen) && SGTacticalSemiLocked(foe)
++        && GetMoveCategory(gLockedMoves[foe]) == (physicalScreen ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)
++        && ally && SGTacticalSupportReady(battler, move);
++    if ((direct || teamSupport || lockedScreen) && direct < foeHP && (physicalScreen || specialScreen)
+         && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
+         && !(plan && plan->move == move)
+         && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+@@ -5345,7 +5412,10 @@
+ #endif
+         bool32 spread = !single && SGTacticalRockSlideAnchor(battler, foe, move);
+         if (!targetAllowed && !spread) continue;
+-        struct SGTacticalRange range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
++        struct SGTacticalRange range = {0};
++        if (SGTacticalReachable(battler, foe, move))
++            range = SGTacticalDamageRange(battler, foe, move, info->monTypes, foeTypes);
++        else if (!spread) continue;
+         u32 damage = range.high;
+         if (!fakeOut && damage > bestDamage) bestDamage = damage;
+         u32 score = SGTacticalDamageScore(range, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
+@@ -5361,7 +5431,9 @@
+             bool32 valid = TRUE;
+             for (u32 j = 0; j < 3; j++) if (types[j] == TYPE_NONE || types[j] >= TYPE_STELLAR) valid = FALSE;
+             if (!valid) continue;
+-            struct SGTacticalRange r = SGTacticalDamageRange(battler, other, move, info->monTypes, types);
++            struct SGTacticalRange r = {0};
++            if (SGTacticalReachable(battler, other, move))
++                r = SGTacticalDamageRange(battler, other, move, info->monTypes, types);
+             u32 extra = SGTacticalDamageScore(r, gBattleMons[other].hp, SGTacticalAccuracy(battler, other, move));
+             /* One Life Orb cost per move, no contact. Forecast only; Wide
+              * Guard and other execution-time effects remain native. */
