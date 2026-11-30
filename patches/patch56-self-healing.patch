@@ -1,0 +1,90 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4418,6 +4418,45 @@
+     return early;
+ }
+ 
++/* Explicit native self-target healing families. Keep the ordinary
++ * recovery policy and reject unrelated effects even if metadata overlaps. */
++static bool32 SGTacticalSelfHeal(enum Move move)
++{
++    if (move == MOVE_NONE || move >= MOVES_COUNT) return FALSE;
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    switch (move)
++    {
++    case MOVE_RECOVER: case MOVE_SLACK_OFF: case MOVE_HEAL_ORDER:
++        return effect == EFFECT_RESTORE_HP;
++    case MOVE_SOFT_BOILED: case MOVE_MILK_DRINK:
++        return effect == EFFECT_SOFTBOILED;
++    case MOVE_ROOST: return effect == EFFECT_ROOST;
++    case MOVE_MORNING_SUN: return effect == EFFECT_MORNING_SUN;
++    case MOVE_SYNTHESIS: return effect == EFFECT_SYNTHESIS;
++    case MOVE_MOONLIGHT: return effect == EFFECT_MOONLIGHT;
++    case MOVE_SHORE_UP: return effect == EFFECT_SHORE_UP;
++    default: return FALSE;
++    }
++}
++
++/* Native Cmd_recoverbasedonsunlight uses half HP in neutral weather,
++ * quarter in adverse weather, and favorable bonuses. Do not credit a
++ * favorable bonus: weather suppression and item/trait state can differ.
++ * Gen II time-of-day mode uses its lower (non-favored time) amount.
++ * This is a snapshot estimate, not a forecast of future weather changes. */
++static u32 SGTacticalHealAmount(enum BattlerId actor, enum Move move)
++{
++    u32 hp = gBattleMons[actor].maxHP;
++    if (move == MOVE_MORNING_SUN || move == MOVE_SYNTHESIS || move == MOVE_MOONLIGHT)
++    {
++        u32 divisor = (gBattleWeather & (B_WEATHER_ANY & ~B_WEATHER_SUN)) ? 4 : 2;
++        if (GetConfig(B_TIME_OF_DAY_HEALING_MOVES) == GEN_2) divisor *= 2;
++        return hp / divisor;
++    }
++    /* Shore Up heals at least half HP, including when sand is suppressed. */
++    return hp / 2;
++}
++
+ static bool32 SGTacticalRecoveryRescue(enum BattlerId actor, enum Move heal,
+                                       const enum Type ownTypes[3], u32 incoming)
+ {
+@@ -4431,7 +4470,7 @@
+     if (heal == MOVE_ROOST && !SGTacticalRoostPressure(actor, ownTypes, &incoming)) return FALSE;
+     u32 early = SGTacticalEarlyPressure(actor, heal, ownTypes);
+     if (early >= hp) return FALSE;
+-    u32 healed = hp + maxHP / 2;
++    u32 healed = hp + SGTacticalHealAmount(actor, heal);
+     if (healed > maxHP) healed = maxHP;
+     return healed > incoming;
+ }
+@@ -4550,10 +4589,13 @@
+     }
+     if (kind != TARGET_USER) return 0;
+     *target = battler;
+-    if ((move == MOVE_RECOVER && effect == EFFECT_RESTORE_HP) || (move == MOVE_ROOST && effect == EFFECT_ROOST))
++    if (SGTacticalSelfHeal(move))
+     {
+-        if ((!direct && !teamSupport) || gLastMoves[battler] == MOVE_RECOVER || gLastMoves[battler] == MOVE_ROOST
++        if ((!direct && !teamSupport) || SGTacticalSelfHeal(gLastMoves[battler])
+             || gBattleMons[battler].volatiles.healBlock) return 0;
++        u32 healAmount = SGTacticalHealAmount(battler, move);
++        if (!healAmount || (move != MOVE_RECOVER && move != MOVE_ROOST
++            && (GetActiveGimmick(battler) != GIMMICK_NONE || !SGTacticalSupportReady(battler, move)))) return 0;
+         if (direct < foeHP && SGTacticalRecoveryRescue(battler, move, info->monTypes, incoming)) return 14500;
+         bool32 preventiveTypesKnown = TRUE;
+         if (move == MOVE_ROOST)
+@@ -4573,13 +4615,13 @@
+             && preventiveTypesKnown)
+         {
+             u32 two = 2 * (incoming - due) + pending;
+-            u32 healed = hp + maxHP / 2;
++            u32 healed = hp + healAmount;
+             if (healed > maxHP) healed = maxHP;
+             if (two >= hp && two < healed && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+                 return 12000;
+         }
+-        if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= maxHP / 2) return 0;
+-        return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + maxHP / 2 ? 11000 : 9000;
++        if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= healAmount) return 0;
++        return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + healAmount ? 11000 : 9000;
+     }
+     if (move == MOVE_PROTECT && effect == EFFECT_PROTECT)
+     {
