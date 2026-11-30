@@ -1,0 +1,908 @@
+--- a/host/admission.h
++++ b/host/admission.h
+@@ -3,27 +3,27 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ /* Exact Patch26 linked Thumb addresses; no guest writes. */
+-#define FIELD 0x081d6569u
+-#define FIELD1 0x081d3ad1u
++#define FIELD 0x081d6811u
++#define FIELD1 0x081d3d79u
+ #define INIT_BATTLE 0x080922bdu
+ #define BATTLE_MAIN 0x0808f8d1u
+ #define WILD_END 0x080c5551u
+ #define TRAINER_END 0x080c57a5u
+-#define INTRO_WAIT 0x0824c89du
+-#define INTRO_SCRIPT 0x083355d5u
+-#define INTRO_END 0x083355edu
+-#define FIELD_WAIT 0x0816c9d5u
+-#define FIELD_CURSOR 0x083355d9u
+-#define BUTTON_CURSOR 0x083355dau
+-#define CYBIL_TEXT 0x083a0996u
++#define INTRO_WAIT 0x0824cb45u
++#define INTRO_SCRIPT 0x0833587du
++#define INTRO_END 0x08335895u
++#define FIELD_WAIT 0x0816cc7du
++#define FIELD_CURSOR 0x08335881u
++#define BUTTON_CURSOR 0x08335882u
++#define CYBIL_TEXT 0x083a0c3eu
+ #define FIELD_TEXT 0x0203d584u
+ #define FIELD_PROMPT_NEXT (FIELD_TEXT+17u)
+ #define FIELD_TEXT_END (FIELD_TEXT+67u)
+ #define TALK_PROGRESS_LIMIT 30u
+-#define MENU_INPUT 0x082656d9u
+-#define SAVE_CALLBACK 0x082652c5u
+-#define SAVE_CONFIRM 0x0826551du
+-#define SAVE_SUCCESS 0x08265431u
++#define MENU_INPUT 0x08265981u
++#define SAVE_CALLBACK 0x0826556du
++#define SAVE_CONFIRM 0x082657c5u
++#define SAVE_SUCCESS 0x082656d9u
+ #define SAVE_ACTION 5u
+ #define WILD 4u
+ #define TRAINER 13u
+@@ -88,7 +88,7 @@
+ static inline bool permit(Gate*g,const Sample*s,enum intent i,unsigned k){
+  if(!k)return i==WAIT;
+  if(s->in||s->transition)return false;
+- if(i==BOOT_KEY){static const uint32_t c[]={0x0819f715,0x0827c679,0x0827c679,0x081bce01};static const unsigned keys[]={8,8,1,1};return g->phase==BOOT&&g->boot<4&&s->cb==c[g->boot]&&k==keys[g->boot]&&!s->flags&&(g->boot==0||(s->counter==106&&s->mapg==0&&s->mapn==26&&s->x==42&&s->y==23));}
++ if(i==BOOT_KEY){static const uint32_t c[]={0x0819f9bd,0x0827c921,0x0827c921,0x081bd0a9};static const unsigned keys[]={8,8,1,1};return g->phase==BOOT&&g->boot<4&&s->cb==c[g->boot]&&k==keys[g->boot]&&!s->flags&&(g->boot==0||(s->counter==106&&s->mapg==0&&s->mapn==26&&s->x==42&&s->y==23));}
+  if(i==NAV)return g->phase==FIELD_NAV&&!g->talkpending&&!g->talkstage&&freefield(s)&&!s->trainerflag&&s->counter==106&&route_key(s)==k;
+  if(i==TALK)return g->phase==FIELD_NAV&&field(s)&&at_trainer(s)&&settled(s)&&!s->trainerflag&&s->counter==106&&k==1&&!s->keys&&!g->talkpending&&((!g->talkstage&&freefield(s)&&s->facing==2&&!s->choice&&!s->menu&&!s->savecb)||(!g->talkstage&&speech_prompt(s))||(g->talkstage==1&&speech_final(s)));
+  if(i==SAVE_KEY&&g->phase==SAVING&&field(s)&&at_trainer(s)&&s->trainerflag&&s->counter==106){
+--- a/host/audit24.py
++++ b/host/audit24.py
+@@ -8,12 +8,12 @@
+ from save_preflight import inspect, LENS, footer, sector
+ import step
+ from deployment24 import deployment_receipts
+-ROM_SHA='8613f741ad36bc6cbac702d9043ed0f5159009e88ae04364e4582a9ccb436f02'
++ROM_SHA='c04ced8ff38684fda9dbb8d529c99f695397870c22fa940564abdd9c69595186'
+ SAVE_SHA='32a0beca8d612b7bd19acccc94c001baa43656da12504833672cbf8bf467f413'
+ INTRO=0x080904ed
+ WAIT_STRING=0x0806a76d
+-SPECIES=0x087fec24-0x08000000
+-CAP_TABLE=0x0849efec-0x08000000
++SPECIES=0x087feecc-0x08000000
++CAP_TABLE=0x0849f294-0x08000000
+ SPECIES_COUNT=1579; SPECIES_STRIDE=280; MOVE_TABLE_COUNT=936; ITEM_COUNT=930; ABILITY_COUNT=532
+ # Count denotes the linked table extent, not an assertion of learnset legality.
+ sha=lambda b:hashlib.sha256(b).hexdigest()
+--- a/host/audit_full_trainer.py
++++ b/host/audit_full_trainer.py
+@@ -56,10 +56,10 @@
+     for f,g in G.items():
+         need((g['counter'],g['party'],g['mapg'],g['mapn'],g['x'],g['y'],g['trainer'])==(103,6,0,26,46,23,343) and not g['task'],'continuation field identity')
+         if g['in']:need(g['phase']==2 and g['cb']==0x0808f8d1 and g['saved']==0x080c57a5 and g['flags']==13 and not g['flag'] and g['outcome'] in (0,1),'continuation combat scope')
+-        else:need(g['phase'] in (4,5) and g['outcome']==1 and g['cb'] in (0x080c57a5,0x081d6b85,0x081d44b1,0x081d6569,0x0808f8d1),'continuation return scope')
++        else:need(g['phase'] in (4,5) and g['outcome']==1 and g['cb'] in (0x080c57a5,0x081d6e2d,0x081d4759,0x081d6811,0x0808f8d1),'continuation return scope')
+     for f in range(end-29,end+1):
+         g=G[f]
+-        need(g['phase']==(5 if f==end else 4) and g['cb']==0x081d6569 and g['cb1']==0x081d3ad1 and not any(g[k] for k in ('in','transition','lock','fade','task','menu','savecb')) and g['valid']==1 and (g['counter'],g['party'],g['flag'],g['outcome'],g['mapg'],g['mapn'],g['x'],g['y'],g['ox'],g['oy'],g['status'],g['stable'])==(103,6,1,1,0,26,46,23,46,23,2,f-end+30),'stable overworld guard')
++        need(g['phase']==(5 if f==end else 4) and g['cb']==0x081d6811 and g['cb1']==0x081d3d79 and not any(g[k] for k in ('in','transition','lock','fade','task','menu','savecb')) and g['valid']==1 and (g['counter'],g['party'],g['flag'],g['outcome'],g['mapg'],g['mapn'],g['x'],g['y'],g['ox'],g['oy'],g['status'],g['stable'])==(103,6,1,1,0,26,46,23,46,23,2,f-end+30),'stable overworld guard')
+     fp=[l.split() for l in ls if l.startswith('FP ')];need(len(fp)==1 and len(fp[0])==3 and int(fp[0][1])==end,'terminal party witness')
+     # Exact identity + selected move/slot, first real PP decrease after the certified response.
+     b=receipt['battler'];idx=receipt['native_slot'];pid,ot=receipt['owner_identity'].split(':');slot=receipt['move_slot'];move=receipt['move'];pp=receipt['pp'];debit=None;active=[];previous=pp;last_active=start
+--- a/host/audit_healer58_stall.py
++++ /dev/null
+@@ -1,30 +0,0 @@
+-#!/usr/bin/env python3
+-"""Read-only replay of counter106 native battle. No input or emulator execution."""
+-import json,sys,hashlib
+-from pathlib import Path
+-from tactical_audit32 import decode,u16,audit
+-
+-def replay(log,rom):
+-    lines=Path(log).read_text().splitlines(); raw=Path(rom).read_bytes(); tactical=audit(lines,raw)
+-    assert tactical['result']=='SAMPLED_EVIDENCE_ONLY' and tactical['samples']==11926 and tactical['gaps']==0 and tactical['nonneutral_samples']==0
+-    assert [(r['frame'],r['actor'],r['move'],r['target']) for r in tactical['responses']]==[(1944,0,94,1),(1953,2,742,1)]
+-    assert [(r['frame'],r['actor'],r['move'],r['before'],r['after']) for r in tactical['pp_debits']]==[(2159,2,742,10,9)]
+-    changes=[];last=None;wait=[];prints=[];pollen=[];hits=[]
+-    for l in lines:
+-        if l.startswith('X32 '):
+-            s=decode(l);m=s['mons'];hp=[u16(x,42) for x in m];pp=[list(x[37:41]) for x in m];f=s['frame']
+-            state=(hp,pp)
+-            if state!=last:
+-                changes.append(dict(frame=f,turn=s['turn'],attacker=s['attacker'],target=s['target'],move=s['current'],hp=hp,pp=pp));last=state
+-            if (s['flags']==13 and s['turn']==0 and s['count']==4 and s['absent']==1 and s['attacker']==2 and s['target']==1 and s['current']==742 and s['exec']==4 and hp==[0,0,236,172] and not any(s['keys']) and s['cb'][2]==0x0806a76d):wait.append(f)
+-            if f==2004:pollen=[s['attacker'],s['target'],s['current'],hp,pp]
+-            if f in (2194,2229):hits.append([f,s['attacker'],s['target'],s['current'],hp])
+-        elif l.startswith('B '):
+-            p=l.split();f=int(p[1]);v=[int(x,16) for x in p[2:]]
+-            if (len(v)==95 and v[0]==13 and v[2]==0 and v[3]==4 and v[4]==0x03020100 and v[7]==1 and v[79]==0x082e8411 and v[85]==1 and v[31]==0x0806a76d and v[32]==0x001a000f and v[92]==0x08096461 and v[89]&255==2 and v[19]>>16==0 and v[28]>>16==0 and v[37]>>16==236 and v[46]>>16==172 and v[82]==v[1] and v[83]==0 and v[84]==0x00050101):prints.append(f)
+-    assert pollen[:4]==[1,0,639,[0,154,236,172]] and pollen[4][0]==[10,15,5,10]
+-    assert hits==[[2194,2,1,742,[0,34,236,172]],[2229,2,1,742,[0,0,236,172]]]
+-    assert wait==list(range(2261,13374)) and prints[0]==2262 and prints[-1]==13373 and len(prints)==11045
+-    assert last[0]==[0,0,236,172] and last[1][0]==[10,15,5,10] and last[1][2]==[9,15,15,5]
+-    return dict(verdict='NATIVE_STALL_HOLD',log_sha256=hashlib.sha256(Path(log).read_bytes()).hexdigest(),samples=tactical['samples'],automatic_selections=2,pp_debits=1,opponent_ko=1,owned_ko=1,heal_pulse_selected=False,heal_pulse_pp_unchanged=True,pollen_puff_faint_frame=2004,dual_wingbeat_hp_changes=hits,stall={'first_frame':wait[0],'last_frame':wait[-1],'contiguous_samples':len(wait),'printer_signature_samples':len(prints),'printer_first_frame':prints[0],'printer_last_frame':prints[-1],'printer_sample_gaps':sum(b!=a+1 for a,b in zip(prints,prints[1:])),'turn':0,'owned_absent_mask':1,'fainted_foe':1,'printer_actor':2,'exec_mask':4,'script_cursor':'082e8411','native_action_callback':'08096461','printer_controller':'0806a76d','message_command':'001a000f','terminal_hp':[0,0,236,172]},hp_pp_changes=changes,limitations='Frame samples, not instruction trace. Exact mixed-action faint context is consistent with both-live/absent guard rejection, not direct proof of branch execution. No heal, replacement, victory or postbattle restoration exercised.')
+-if __name__=='__main__':print(json.dumps(replay(sys.argv[1],sys.argv[2]),indent=2))
+--- a/host/audit_menu_probe.py
++++ b/host/audit_menu_probe.py
+@@ -19,7 +19,7 @@
+         elif l.startswith('MENU_PROBE_READY '):ends.append(l)
+     need(2<=len(rows)<=241,'bounded observations');first,last=rows[0],rows[-1]
+     need(first['frame']==request['replacement_request_frame'] and first['b']==request['battler'] and first['cb']==0x0808f8d1 and first['ctl']==0x08062fd1,'wrong initial request')
+-    need(last['result']==2 and last['cb']==0x0826a87d and last['ctl']==0x08062f31 and last['fade']==0 and last['cursor']<6,'not ready');need(ends==[f"MENU_PROBE_READY {last['frame']} neutral only; no selection"],'wrong ready stop')
++    need(last['result']==2 and last['cb']==0x0826ab25 and last['ctl']==0x08062f31 and last['fade']==0 and last['cursor']<6,'not ready');need(ends==[f"MENU_PROBE_READY {last['frame']} neutral only; no selection"],'wrong ready stop')
+     need([r['frame'] for r in rows]==list(range(first['frame'],last['frame']+1)),'noncontiguous RP frames')
+     need(int(first['res'],16)!=0 and sorted(first['order'])==list(range(6)) and len(set(first['indices']))==2 and len({r['identity'] for r in first['roster']})==6,'invalid starting identity/order')
+     phase=0
+@@ -27,10 +27,10 @@
+         need(all(r[k]==first[k] for k in ('res','b','mask','prev','indices','order','style')) and r['mask']==1<<r['b'] and r['keys']==0 and r['style']==0,'scope changed')
+         need(r['result']==(2 if i==len(rows)-1 else 1),'premature or missing stop')
+         if r['cb']==0x0808f8d1:need(phase==0 and r['ctl']==0x08062fd1,'request regressed')
+-        elif r['cb']==0x08272855:need(phase<=1 and r['ctl']==0x08062f31,'init regressed');phase=1
+-        elif r['cb']==0x0826a87d:need(phase>=1 and r['ctl']==0x08062f31,'menu provenance');phase=2
++        elif r['cb']==0x08272afd:need(phase<=1 and r['ctl']==0x08062f31,'init regressed');phase=1
++        elif r['cb']==0x0826ab25:need(phase>=1 and r['ctl']==0x08062f31,'menu provenance');phase=2
+         else:raise ValueError('unexpected callback')
+-        if phase:need(r['menu']==[1,1,1] and r['exitcb']==0x08061f25 and r['task']==0x08270da5 and 0x02000000<=r['internal']<=0x0203fff8,'wrong native menu ownership')
++        if phase:need(r['menu']==[1,1,1] and r['exitcb']==0x08061f25 and r['task']==0x0827104d and 0x02000000<=r['internal']<=0x0203fff8,'wrong native menu ownership')
+         if phase==2:need(r['input_count']==1,'input task not unique')
+         for j,mon in enumerate(r['roster']):
+             orig=first['roster'][j if phase==0 else r['order'][j]];need((mon['identity'],mon['species'],mon['hp'])==(orig['identity'],orig['species'],orig['hp']),'party identity/hp changed')
+--- a/host/audit_owner_choice.py
++++ b/host/audit_owner_choice.py
+@@ -5,8 +5,8 @@
+ from owner_choice_plan import plan, need
+ from audit_menu_probe import audit as audit_menu
+ import step
+-MENU=0x0826a87d; WAIT=0x08062f31; BATTLE=0x0808f8d1
+-CLOSE=0x0826b205; RESHOW=0x082421b5; RESHOW_SETUP=0x0824253d; EXIT=0x08061f25
++MENU=0x0826ab25; WAIT=0x08062f31; BATTLE=0x0808f8d1
++CLOSE=0x0826b4ad; RESHOW=0x0824245d; RESHOW_SETUP=0x082427e5; EXIT=0x08061f25
+ RUN=0x08061cc5; SWITCH_END=0x0806a655; SWITCH_SOUND_END=0x0806a6a5
+ SWITCH_ENDS=(SWITCH_END,SWITCH_SOUND_END)
+ 
+@@ -37,7 +37,7 @@
+     need(r['other_hold'] in (0,bit) and (r['mt'],r['ml'],r['ma'],z['exitcb'],z['battler'],z['flags'],z['positions'],z['ownership']&0xff00ff,z['hp'],z['marker'],z['style'],z['party_count'],z['command'],z['action'])==(1,1,1,EXIT,b,13,0x03020100,0x00010001,0,0xa5,0,6,21,1),'wrong native return scope')
+     need(r['party']==b''.join(swapped if rank==1 else field),'physical party restoration mismatch')
+     if rank==1:
+-        need((r['input_count'],r['select_count'],r['close_count'],z['internal'],z['task'],r['cursor'])==(0,0,1,menu_internal,0x08270da5,plan['displayed_slot']),'close task/slot changed')
++        need((r['input_count'],r['select_count'],r['close_count'],z['internal'],z['task'],r['cursor'])==(0,0,1,menu_internal,0x0827104d,plan['displayed_slot']),'close task/slot changed')
+     else:
+         need(not any((r['input_count'],r['select_count'],r['close_count'],r['rp_input_count'],z['internal'],z['task'])) and (rank not in (2,3) or not r['fade']),'closed menu tasks still present')
+ 
+@@ -92,11 +92,11 @@
+         if stage<=4:
+             if stage==1:cursor=(cursor+1)%6
+             need(r['menu_ok']==1 and r['cb']==MENU and r['ctl']==WAIT and r['exec']==bit and r['cursor']==cursor and not r['fade'] and r['order']==p['pre_order'] and r['indices']==first['indices'] and r['party']==first['party'] and r['prev']==first['prev'],'menu drift')
+-            need((r['mt'],r['ml'],r['ma'],z['exitcb'],z['task'],z['internal'],z['battler'],z['flags'],z['positions'],z['ownership']&0xff00ff,z['hp'],z['marker'],z['style'],z['party_count'],z['command'],z['action'])==(1,1,1,EXIT,0x08270da5,menu_internal,b,13,0x03020100,0x00010001,0,0xa5,0,6,21,1),'wrong native menu')
++            need((r['mt'],r['ml'],r['ma'],z['exitcb'],z['task'],z['internal'],z['battler'],z['flags'],z['positions'],z['ownership']&0xff00ff,z['hp'],z['marker'],z['style'],z['party_count'],z['command'],z['action'])==(1,1,1,EXIT,0x0827104d,menu_internal,b,13,0x03020100,0x00010001,0,0xa5,0,6,21,1),'wrong native menu')
+             need((r['input_count'],r['select_count'],r['close_count'])==((1,0,0) if stage<=2 else (0,1,0)),'unexpected menu task')
+             if stage==4 and not any(r['keyfields']):need(cursor==slot and r['subcursor']==0 and 2<=r['subcount']<=12 and r['subaction']==13,'Send Out not selected')
+         elif stage==5:
+-            confirm=f;need((r['ctl'],r['exec'],r['mt'],r['ml'],r['ma'],z['exitcb'],z['task'],z['internal'],z['battler'],z['flags'],z['positions'],z['ownership']&0xff00ff,z['hp'],z['marker'],z['style'],z['party_count'],z['command'],z['action'])==(WAIT,bit,1,1,1,EXIT,0x08270da5,menu_internal,b,13,0x03020100,0x00010001,0,0xa5,0,6,21,1) and r['indices']==first['indices'],'confirmation scope drift');need(r['cb']==MENU and (r['input_count'],r['select_count'],r['close_count'])==(0,0,1) and r['selected']==native and r['useexit']==1 and r['order']==p['expected_return_order'] and [ident_hp(x) for x in party(r['party'])]==[ident_hp(x) for x in swapped],'native Send Out not observed')
++            confirm=f;need((r['ctl'],r['exec'],r['mt'],r['ml'],r['ma'],z['exitcb'],z['task'],z['internal'],z['battler'],z['flags'],z['positions'],z['ownership']&0xff00ff,z['hp'],z['marker'],z['style'],z['party_count'],z['command'],z['action'])==(WAIT,bit,1,1,1,EXIT,0x0827104d,menu_internal,b,13,0x03020100,0x00010001,0,0xa5,0,6,21,1) and r['indices']==first['indices'],'confirmation scope drift');need(r['cb']==MENU and (r['input_count'],r['select_count'],r['close_count'])==(0,0,1) and r['selected']==native and r['useexit']==1 and r['order']==p['expected_return_order'] and [ident_hp(x) for x in party(r['party'])]==[ident_hp(x) for x in swapped],'native Send Out not observed')
+         elif stage==6:
+             if not any(r['keyfields']):release=f
+             need(r['selected']==native and r['useexit']==1,'selection not retained on neutral release')
+--- a/host/battle32_driver.py
++++ b/host/battle32_driver.py
+@@ -8,13 +8,14 @@
+ from intro_watch import Watch
+ from faint_watch import FaintWatch
+ from foe_watch import FoeWatch
++from mixed_action_watch import MixedActionWatch
+ from tactical_audit32 import audit
+ 
+ def main():
+- if os.environ.get('SG_PATCH58_HEALER_NATIVE_AUTHORIZED')!='yes':raise SystemExit('HOLD: authorization')
++ if os.environ.get('SG_PATCH59_HEALER_NATIVE_AUTHORIZED')!='yes':raise SystemExit('HOLD: authorization')
+  mode=sys.argv[1:];
+  if mode not in (['wild'],['trainer']):raise SystemExit('HOLD: choose one fixture scope')
+- watch,faint,foe=Watch(),FaintWatch(),FoeWatch();field_wait=0;encounter_frames=0
++ watch,faint,foe,mixed=Watch(),FaintWatch(),FoeWatch(),MixedActionWatch();field_wait=0;encounter_frames=0
+  def send(c):
+   started=time.monotonic()
+   with contextlib.redirect_stdout(io.StringIO()):s,h,_=step.send(c)
+@@ -34,7 +35,7 @@
+    p=s['phase']
+    if p==2:
+     off=Path('session.log').stat().st_size;before=s['frame'];s=send('wait 120 0');encounter_frames+=s['frame']-before
+-    if encounter_frames>=12000 or watch.check_log('session.log',off) or faint.check_log('session.log',off) or foe.check_log('session.log',off):raise RuntimeError('HOLD: battle budget or known stalled native wait')
++    if encounter_frames>=12000 or watch.check_log('session.log',off) or faint.check_log('session.log',off) or foe.check_log('session.log',off) or mixed.check_log('session.log',off):raise RuntimeError('HOLD: battle budget or known stalled native wait')
+     continue
+    if p==3:
+     if s['stable']>=30:
+--- a/host/battle32_supervisor.py
++++ b/host/battle32_supervisor.py
+@@ -5,7 +5,7 @@
+ from pathlib import Path
+ from save_preflight import inspect
+ from tactical_audit32 import audit
+-PINS={'test.gba': '8613f741ad36bc6cbac702d9043ed0f5159009e88ae04364e4582a9ccb436f02', 'test.sav': '9758bdd794b0fb3f003d5653a6b2e85b13f7b87a8cba7c4a73b654407e3e1ffd', 'mgba-rom-test': '4304688a0b44007cca23c9e887af17c44530fd602ee3d1e57a232da397bec769', 'bridge32.so': '9b393bc2dd4c8f64e81cd571c1c3f6722db88d3c7f45c6a6d15bc9159d97ff9a'}
++PINS={'test.gba': 'c04ced8ff38684fda9dbb8d529c99f695397870c22fa940564abdd9c69595186', 'test.sav': '9758bdd794b0fb3f003d5653a6b2e85b13f7b87a8cba7c4a73b654407e3e1ffd', 'mgba-rom-test': '4304688a0b44007cca23c9e887af17c44530fd602ee3d1e57a232da397bec769', 'bridge32.so': '11ec481b7160e59ed0040a6b019fc8478a46b45feeda37f9de1498d233f11cf6'}
+ LIMIT=900
+ 
+ def child_setup(parent):
+@@ -34,7 +34,7 @@
+     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+ 
+ def main():
+-    if os.environ.get('SG_PATCH58_HEALER_NATIVE_AUTHORIZED')!='yes':raise SystemExit('HOLD: separate authorization required')
++    if os.environ.get('SG_PATCH59_HEALER_NATIVE_AUTHORIZED')!='yes':raise SystemExit('HOLD: separate authorization required')
+     if sys.argv[1:] not in (['wild'],['trainer']):raise SystemExit('HOLD: exact fixture scope required')
+     root=Path(__file__).resolve().parent;os.chdir(root)
+     for name in ('session.log','error.log','exitcode','driver.log','driver.exit','supervisor.json','export.sav','cmd','post-input-hashes.txt','screen.rgba','screen.png','faint-to-choice.json','menu-probe.log','menu-probe.json','owner-menu-before.png','owner-menu-before.rgba','owner-plan.json','owner-choice.log','owner-choice.json','full-continuation.log','full-trainer.json','owner-resume.png','owner-resume.rgba','tactical32.json','preflight32.json','postflight32.json'):
+--- a/host/bridge.c
++++ b/host/bridge.c
+@@ -54,7 +54,7 @@
+ }
+ /* Exact owned-faint wait heartbeat; read-only, no new admission. */
+ static bool faint_heartbeat(const uint32_t *v,unsigned n,unsigned long f){
+- if(n!=95||f%60||v[0]!=TRAINER||!v[1]||!v[93]||v[92]!=0x08096461u||v[79]!=0x082e8411u||!v[86]||!v[87]||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
++ if(n!=95||f%60||v[0]!=TRAINER||!v[1]||!v[93]||v[92]!=0x08096461u||v[79]!=0x082e86b9u||!v[86]||!v[87]||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
+  unsigned victim=v[85],exec=v[3];if((victim!=0u&&victim!=2u)||(v[19+9*victim]>>16)||!(exec==1u||exec==2u||exec==4u||exec==8u))return false;
+  unsigned actor=exec==1u?0u:exec==2u?1u:exec==4u?2u:3u,i=13+actor*9;
+  return v[i]==0x0806a76du&&v[i+1]==0x001a000fu;
+@@ -62,7 +62,7 @@
+ /* Residual opposing faint: observation only, no new input or admission.
+  * All addresses below are Patch26 pins; repin before Patch27 execution. */
+ static bool foe_faint_heartbeat(const uint32_t *v,unsigned n,unsigned long f){
+- if(n!=95||f%60||v[0]!=TRAINER||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[92]!=0x0809728du||v[79]!=0x082e8411u||!v[86]||!v[87]||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
++ if(n!=95||f%60||v[0]!=TRAINER||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[92]!=0x0809728du||v[79]!=0x082e86b9u||!v[86]||!v[87]||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
+  unsigned foe=v[85];if((foe!=1u&&foe!=3u)||v[3]!=(1u<<foe)||(v[7]&(5u|(1u<<foe)))||(v[9]&255u)!=foe)return false;
+  unsigned i=13+foe*9;
+  return v[i]==0x0806a76du&&v[i+1]==0x001a000fu&&!(v[19+9*foe]>>16)&&(v[19]>>16)&&(v[37]>>16)&&v[2]&&v[2]==(v[83]&65535u)+1u&&((v[84]>>16)&255u)==5u;
+@@ -151,7 +151,7 @@
+  s.boxmode=r8(0x020033b1);s.boxvisible=r8(0x020033b2);s.introtext=r32(0x020023a4);s.keys=r32(0x030055ec)|r32(0x030055e8);s.disabled=r8(0x0203dd54);s.autoscroll=!!(r8(0x0203dd50)&4);
+  const unsigned char*txt=guest(FIELD_TEXT,sizeof cybil_text);s.textmatch=txt&&!memcmp(txt,cybil_text,sizeof cybil_text);
+  uint32_t pr=r32(0x0203dd4c);unsigned count=0;while(pr&&count++<16){if(!guest(pr,48)||(pr&3)){s.activeprinters=255;break;}unsigned bits=r8(pr+0x23);if(bits&0x40){s.activeprinters++;if((bits&0xc0)==0xc0&&!r8(pr+4)&&!r8(pr+8)&&!r32(pr+0x1c)){s.printervalid=1;s.printer=pr;s.pchar=r32(pr);s.pstate=r8(pr+0x24);s.pprompt=s.pchar>FIELD_TEXT&&s.pchar<FIELD_TEXT_END?r8(s.pchar-1):0;}}pr=r32(pr+0x2c);}if(pr)s.activeprinters=255;
+- for(unsigned j=0;j<16;j++){uint32_t t=0x03005b34+j*40;if(r8(t+4)){uint32_t f=r32(t);if(f==0x080c53d9u||f==0x080c5441u)s.transition=1;if(f==0x082648fdu)s.starttask=1;if(f==0x0816c5a1u){s.drawcount++;s.drawstate=r16(t+8);s.slide=r16(t+24);}if(f==0x082521d5u||f==0x0825234du||f==0x08252289u||f==0x08251e99u||f==0x08173945u)s.choice=1;}}
++ for(unsigned j=0;j<16;j++){uint32_t t=0x03005b34+j*40;if(r8(t+4)){uint32_t f=r32(t);if(f==0x080c53d9u||f==0x080c5441u)s.transition=1;if(f==0x08264ba5u)s.starttask=1;if(f==0x0816c849u){s.drawcount++;s.drawstate=r16(t+8);s.slide=r16(t+24);}if(f==0x0825247du||f==0x082525f5u||f==0x08252531u||f==0x08252141u||f==0x08173bedu)s.choice=1;}}
+ 
+  return s;
+ }
+@@ -250,7 +250,7 @@
+ #endif
+ static void init(void){
+ #ifndef SG_BRIDGE_UNIT_TEST
+- const char*auth=getenv("SG_PATCH58_HEALER_NATIVE_AUTHORIZED");if(!auth||strcmp(auth,"yes"))die("tactical authorization");
++ const char*auth=getenv("SG_PATCH59_HEALER_NATIVE_AUTHORIZED");if(!auth||strcmp(auth,"yes"))die("tactical authorization");
+ #endif
+  dl_iterate_phdr(ph,NULL);rom=getenv("TEST_ROM");sav=getenv("TEST_SAVE");if(!rom||!sav)die("paths");}
+ __attribute__((noinline))int open(const char*p,int flags,...){mode_t mode=0;bool has=(flags&O_CREAT)||((flags&O_TMPFILE)==O_TMPFILE);if(has){va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap);}if(!realopen)realopen=dlsym(RTLD_NEXT,"open");int fd=has?realopen(p,flags,mode):realopen(p,flags);if(rom&&!strcmp(p,rom)&&(uintptr_t)__builtin_return_address(0)==base+0x86f89){if(fd<0||(flags&O_ACCMODE)!=O_RDONLY)die("rom open");if(++opens==2){core=*(void**)(base+0x173e48);if(!core)die("core missing");uintptr_t*w=core;if(w[0x13e0/8]!=base+0x66570||w[0x13d8/8]!=base+0x66580||w[0x1408/8]!=base+0x66510||w[0x1520/8]!=base+0x673a0||w[0x1398/8]!=base+0x65dd0)die("ABI mismatch");runframe=(void*)w[0x13d8/8];setkeys=(void*)w[0x1408/8];clone=(void*)w[0x1520/8];w[0x13e0/8]=(uintptr_t)hook;}}return fd;}
+--- a/host/deployment24.py
++++ b/host/deployment24.py
+@@ -7,7 +7,7 @@
+ INTRO=0x080904ed
+ SWITCH_END=0x0806a655
+ OPPONENT_RUN=0x08060db1
+-SWITCH_SCRIPT=0x082e8581 # exact observed native single replacement path, not arbitrary script range
++SWITCH_SCRIPT=0x082e8829 # exact observed native single replacement path, not arbitrary script range
+ SCRIPT_MAIN=0x0809728d
+ 
+ def deployment_receipts(B,E,roster,active_record):
+--- a/host/drive_once.py
++++ b/host/drive_once.py
+@@ -100,12 +100,12 @@
+   Path('six-opponent-pre-save.json').write_text(json.dumps(result,indent=2)+'\n')
+   s=send('arm-save');s=send('save 1 8');s=send('wait 30 0')
+   for _ in range(10):
+-   if s['phase']!=6 or s['menu']!=0x082656d9 or not 0<=s['cursor']<s['numactions']<=10:raise RuntimeError('save menu receipt not admitted')
++   if s['phase']!=6 or s['menu']!=0x08265981 or not 0<=s['cursor']<s['numactions']<=10:raise RuntimeError('save menu receipt not admitted')
+    if s['action']==SAVE_ACTION:break
+    s=send('save 1 128');s=send('wait 3 0')
+   else:raise RuntimeError('save action not found')
+   s=send('save 1 1');s=send('wait 60 0')
+-  if (s['phase'],s['menu'],s['savecb'],s['yes'])!=(6,0x082652c5,0x0826551d,0):raise RuntimeError('save confirmation receipt not admitted')
++  if (s['phase'],s['menu'],s['savecb'],s['yes'])!=(6,0x0826556d,0x082657c5,0):raise RuntimeError('save confirmation receipt not admitted')
+   s=send('save 1 1');s=send('wait 120 0')
+   for _ in range(8):
+    if s['phase']==7:break
+--- a/host/faint_watch.py
++++ b/host/faint_watch.py
+@@ -1,7 +1,7 @@
+ """Read-only exact owned faint wait watchdog (action and delayed end-turn); no input admission."""
+ from pathlib import Path
+ LIMIT=1200
+-FAINT_CURSOR=0x082e8411
++FAINT_CURSOR=0x082e86b9
+ RUN_ACTIONS=0x08096461
+ POP_CALLBACKS=0x0809728d
+ WAIT_STRING=0x0806a76d
+--- a/host/foe_watch.py
++++ b/host/foe_watch.py
+@@ -1,7 +1,7 @@
+ """Patch26 address-pinned, read-only residual foe faint watchdog. Repin for Patch27."""
+ from pathlib import Path
+ LIMIT=1200
+-CURSOR=0x082e8411
++CURSOR=0x082e86b9
+ CALLBACK=0x0809728d
+ WAIT=0x0806a76d
+ 
+--- a/host/historical_pins.py
++++ b/host/historical_pins.py
+@@ -1,4 +1,4 @@
+ # Map only verified Patch21 code/data addresses to Patch24. Raw logs are immutable.
+-MAP = {135668696: 135710112, 135668697: 135710113, 135669772: 135711188, 135669773: 135711189, 135698300: 135739716, 135698301: 135739717, 135877964: 135919380, 135877965: 135919381, 135998520: 136039936, 135998521: 136039937, 136018172: 136059588, 136091912: 136133328, 136091913: 136133329, 136102816: 136144232, 136102817: 136144233, 136586964: 136628380, 136586965: 136628381, 136608976: 136650392, 136608977: 136650393, 136609804: 136651220, 136609805: 136651221, 136609984: 136651400, 136609985: 136651401, 136610180: 136651596, 136610181: 136651597, 136685364: 136726780, 136685365: 136726781, 136687868: 136729284, 136687869: 136729285, 136688232: 136729648, 136688233: 136729649, 136688468: 136729884, 136688469: 136729885, 136688912: 136730328, 136688913: 136730329, 136764660: 136806076, 136769632: 136811048, 136783024: 136824440, 136783025: 136824441, 136957008: 136957424, 137539405: 137582037, 137539409: 137582041, 137539410: 137582042, 137539429: 137582061, 137977462: 138020094, 137978638: 138021270, 134628041: 134628041, 134629341: 134629341, 134633345: 134633345, 134653801: 134653805, 134805616: 134805712, 134805617: 134805713, 134808716: 134808812, 134808717: 134808813, 134816096: 134816444, 134816097: 134816445, 135024716: 135025624, 135024717: 135025625, 135024820: 135025728, 135024821: 135025729, 135025092: 135026000, 135025093: 135026001, 135025688: 135026596, 135025689: 135026597, 135669108: 135710112, 135669109: 135710113, 135670184: 135711188, 135670185: 135711189, 135698712: 135739716, 135698713: 135739717, 135878376: 135919380, 135878377: 135919381, 135998932: 136039936, 135998933: 136039937, 136018584: 136059588, 136092324: 136133328, 136092325: 136133329, 136103228: 136144232, 136103229: 136144233, 136587376: 136628380, 136587377: 136628381, 136609388: 136650392, 136609389: 136650393, 136610216: 136651220, 136610217: 136651221, 136610396: 136651400, 136610397: 136651401, 136610592: 136651596, 136610593: 136651597, 136685776: 136726780, 136685777: 136726781, 136688280: 136729284, 136688281: 136729285, 136688644: 136729648, 136688645: 136729649, 136688880: 136729884, 136688881: 136729885, 136689324: 136730328, 136689325: 136730329, 136765072: 136806076, 136770044: 136811048, 136783436: 136824440, 136783437: 136824441, 137539821: 137582037, 137539825: 137582041, 137539826: 137582042, 137539845: 137582061, 137977878: 138020094, 137979054: 138021270, 134805596: 134805712, 134805597: 134805713, 134808696: 134808812, 134808697: 134808813, 134816076: 134816444, 134816077: 134816445, 135024696: 135025624, 135024697: 135025625, 135024800: 135025728, 135024801: 135025729, 135025072: 135026000, 135025073: 135026001, 135025668: 135026596, 135025669: 135026597, 135669088: 135710112, 135669089: 135710113, 135670164: 135711188, 135670165: 135711189, 135698692: 135739716, 135698693: 135739717, 135878356: 135919380, 135878357: 135919381, 135998912: 136039936, 135998913: 136039937, 136018564: 136059588, 136092304: 136133328, 136092305: 136133329, 136103208: 136144232, 136103209: 136144233, 136587356: 136628380, 136587357: 136628381, 136609368: 136650392, 136609369: 136650393, 136610196: 136651220, 136610197: 136651221, 136610376: 136651400, 136610377: 136651401, 136610572: 136651596, 136610573: 136651597, 136685756: 136726780, 136685757: 136726781, 136688260: 136729284, 136688261: 136729285, 136688624: 136729648, 136688625: 136729649, 136688860: 136729884, 136688861: 136729885, 136689304: 136730328, 136689305: 136730329, 136765052: 136806076, 136770024: 136811048, 136783416: 136824440, 136783417: 136824441, 137539797: 137582037, 137539801: 137582041, 137539802: 137582042, 137977854: 138020094, 137979030: 138021270, 134816328: 134816444, 134816329: 134816445, 135024948: 135025624, 135024949: 135025625, 135025052: 135025728, 135025053: 135025729, 135025324: 135026000, 135025325: 135026001, 135025920: 135026596, 135025921: 135026597, 135669340: 135710112, 135669341: 135710113, 135670416: 135711188, 135670417: 135711189, 135698944: 135739716, 135698945: 135739717, 135878608: 135919380, 135878609: 135919381, 135999164: 136039936, 135999165: 136039937, 136018816: 136059588, 136092556: 136133328, 136092557: 136133329, 136103460: 136144232, 136103461: 136144233, 136587608: 136628380, 136587609: 136628381, 136609620: 136650392, 136609621: 136650393, 136610448: 136651220, 136610449: 136651221, 136610628: 136651400, 136610629: 136651401, 136610824: 136651596, 136610825: 136651597, 136686008: 136726780, 136686009: 136726781, 136688512: 136729284, 136688513: 136729285, 136688876: 136729648, 136688877: 136729649, 136689112: 136729884, 136689113: 136729885, 136689556: 136730328, 136689557: 136730329, 136765304: 136806076, 136770276: 136811048, 136783668: 136824440, 136783669: 136824441, 137541261: 137582037, 137541265: 137582041, 137541266: 137582042, 137541285: 137582061, 137979318: 138020094, 137980494: 138021270, 134832585: 134833249, 137225417: 137266193, 137225785: 137266561, 134653521: 134653525, 134614449: 134614449, 134836213: 134836877, 134623185: 134623185, 134623025: 134623025, 134644813: 134644817, 139062916: 139103752, 142560416: 142601252, 139022440: 139063276, 134805684: 134805712, 134805685: 134805713, 134808784: 134808812, 134808785: 134808813, 134816416: 134816444, 134816417: 134816445, 135025036: 135025624, 135025037: 135025625, 135025140: 135025728, 135025141: 135025729, 135025412: 135026000, 135025413: 135026001, 135026008: 135026596, 135026009: 135026597, 135669796: 135710112, 135669797: 135710113, 135670872: 135711188, 135670873: 135711189, 135699400: 135739716, 135699401: 135739717, 135879064: 135919380, 135879065: 135919381, 135999620: 136039936, 135999621: 136039937, 136019272: 136059588, 136093012: 136133328, 136093013: 136133329, 136103916: 136144232, 136103917: 136144233, 136588064: 136628380, 136588065: 136628381, 136610076: 136650392, 136610077: 136650393, 136610904: 136651220, 136610905: 136651221, 136611084: 136651400, 136611085: 136651401, 136611280: 136651596, 136611281: 136651597, 136686464: 136726780, 136686465: 136726781, 136688968: 136729284, 136688969: 136729285, 136689332: 136729648, 136689333: 136729649, 136689568: 136729884, 136689569: 136729885, 136690012: 136730328, 136690013: 136730329, 136765760: 136806076, 136770732: 136811048, 136784124: 136824440, 136784125: 136824441, 137541717: 137582037, 137541721: 137582041, 137541722: 137582042, 137541741: 137582061, 137979774: 138020094, 137980950: 138021270, 134832673: 134833249, 137225873: 137266193, 137226241: 137266561, 134836301: 134836877, 139063372: 139103752, 142560872: 142601252, 139022896: 139063276, 135669776: 135710112, 135669777: 135710113, 135670852: 135711188, 135670853: 135711189, 135699380: 135739716, 135699381: 135739717, 135879044: 135919380, 135879045: 135919381, 135999600: 136039936, 135999601: 136039937, 136019252: 136059588, 136092992: 136133328, 136092993: 136133329, 136103896: 136144232, 136103897: 136144233, 136588044: 136628380, 136588045: 136628381, 136610056: 136650392, 136610057: 136650393, 136610884: 136651220, 136610885: 136651221, 136611064: 136651400, 136611065: 136651401, 136611260: 136651596, 136611261: 136651597, 136686444: 136726780, 136686445: 136726781, 136688948: 136729284, 136688949: 136729285, 136689312: 136729648, 136689313: 136729649, 136689548: 136729884, 136689549: 136729885, 136689992: 136730328, 136689993: 136730329, 136765740: 136806076, 136770712: 136811048, 136784104: 136824440, 136784105: 136824441, 137541701: 137582037, 137541705: 137582041, 137541706: 137582042, 137541725: 137582061, 137979758: 138020094, 137980934: 138021270, 137225857: 137266193, 137226225: 137266561, 139063356: 139103752, 142560856: 142601252, 139022880: 139063276, 136743621: 136783957, 136710893: 136751229, 136736789: 136777125, 136748113: 136788449, 134618917: 134618917}
++MAP = {135668696: 135710792, 135668697: 135710793, 135669772: 135711868, 135669773: 135711869, 135698300: 135740396, 135698301: 135740397, 135877964: 135920060, 135877965: 135920061, 135998520: 136040616, 135998521: 136040617, 136018172: 136060268, 136091912: 136134008, 136091913: 136134009, 136102816: 136144912, 136102817: 136144913, 136586964: 136629060, 136586965: 136629061, 136608976: 136651072, 136608977: 136651073, 136609804: 136651900, 136609805: 136651901, 136609984: 136652080, 136609985: 136652081, 136610180: 136652276, 136610181: 136652277, 136685364: 136727460, 136685365: 136727461, 136687868: 136729964, 136687869: 136729965, 136688232: 136730328, 136688233: 136730329, 136688468: 136730564, 136688469: 136730565, 136688912: 136731008, 136688913: 136731009, 136764660: 136806756, 136769632: 136811728, 136783024: 136825120, 136783025: 136825121, 136957008: 136957424, 137539405: 137582717, 137539409: 137582721, 137539410: 137582722, 137539429: 137582741, 137977462: 138020774, 137978638: 138021950, 134628041: 134628041, 134629341: 134629341, 134633345: 134633345, 134653801: 134653805, 134805616: 134805712, 134805617: 134805713, 134808716: 134808812, 134808717: 134808813, 134816096: 134816444, 134816097: 134816445, 135024716: 135025624, 135024717: 135025625, 135024820: 135025728, 135024821: 135025729, 135025092: 135026000, 135025093: 135026001, 135025688: 135026596, 135025689: 135026597, 135669108: 135710792, 135669109: 135710793, 135670184: 135711868, 135670185: 135711869, 135698712: 135740396, 135698713: 135740397, 135878376: 135920060, 135878377: 135920061, 135998932: 136040616, 135998933: 136040617, 136018584: 136060268, 136092324: 136134008, 136092325: 136134009, 136103228: 136144912, 136103229: 136144913, 136587376: 136629060, 136587377: 136629061, 136609388: 136651072, 136609389: 136651073, 136610216: 136651900, 136610217: 136651901, 136610396: 136652080, 136610397: 136652081, 136610592: 136652276, 136610593: 136652277, 136685776: 136727460, 136685777: 136727461, 136688280: 136729964, 136688281: 136729965, 136688644: 136730328, 136688645: 136730329, 136688880: 136730564, 136688881: 136730565, 136689324: 136731008, 136689325: 136731009, 136765072: 136806756, 136770044: 136811728, 136783436: 136825120, 136783437: 136825121, 137539821: 137582717, 137539825: 137582721, 137539826: 137582722, 137539845: 137582741, 137977878: 138020774, 137979054: 138021950, 134805596: 134805712, 134805597: 134805713, 134808696: 134808812, 134808697: 134808813, 134816076: 134816444, 134816077: 134816445, 135024696: 135025624, 135024697: 135025625, 135024800: 135025728, 135024801: 135025729, 135025072: 135026000, 135025073: 135026001, 135025668: 135026596, 135025669: 135026597, 135669088: 135710792, 135669089: 135710793, 135670164: 135711868, 135670165: 135711869, 135698692: 135740396, 135698693: 135740397, 135878356: 135920060, 135878357: 135920061, 135998912: 136040616, 135998913: 136040617, 136018564: 136060268, 136092304: 136134008, 136092305: 136134009, 136103208: 136144912, 136103209: 136144913, 136587356: 136629060, 136587357: 136629061, 136609368: 136651072, 136609369: 136651073, 136610196: 136651900, 136610197: 136651901, 136610376: 136652080, 136610377: 136652081, 136610572: 136652276, 136610573: 136652277, 136685756: 136727460, 136685757: 136727461, 136688260: 136729964, 136688261: 136729965, 136688624: 136730328, 136688625: 136730329, 136688860: 136730564, 136688861: 136730565, 136689304: 136731008, 136689305: 136731009, 136765052: 136806756, 136770024: 136811728, 136783416: 136825120, 136783417: 136825121, 137539797: 137582717, 137539801: 137582721, 137539802: 137582722, 137977854: 138020774, 137979030: 138021950, 134816328: 134816444, 134816329: 134816445, 135024948: 135025624, 135024949: 135025625, 135025052: 135025728, 135025053: 135025729, 135025324: 135026000, 135025325: 135026001, 135025920: 135026596, 135025921: 135026597, 135669340: 135710792, 135669341: 135710793, 135670416: 135711868, 135670417: 135711869, 135698944: 135740396, 135698945: 135740397, 135878608: 135920060, 135878609: 135920061, 135999164: 136040616, 135999165: 136040617, 136018816: 136060268, 136092556: 136134008, 136092557: 136134009, 136103460: 136144912, 136103461: 136144913, 136587608: 136629060, 136587609: 136629061, 136609620: 136651072, 136609621: 136651073, 136610448: 136651900, 136610449: 136651901, 136610628: 136652080, 136610629: 136652081, 136610824: 136652276, 136610825: 136652277, 136686008: 136727460, 136686009: 136727461, 136688512: 136729964, 136688513: 136729965, 136688876: 136730328, 136688877: 136730329, 136689112: 136730564, 136689113: 136730565, 136689556: 136731008, 136689557: 136731009, 136765304: 136806756, 136770276: 136811728, 136783668: 136825120, 136783669: 136825121, 137541261: 137582717, 137541265: 137582721, 137541266: 137582722, 137541285: 137582741, 137979318: 138020774, 137980494: 138021950, 134832585: 134833249, 137225417: 137266873, 137225785: 137267241, 134653521: 134653525, 134614449: 134614449, 134836213: 134836877, 134623185: 134623185, 134623025: 134623025, 134644813: 134644817, 139062916: 139104432, 142560416: 142601932, 139022440: 139063956, 134805684: 134805712, 134805685: 134805713, 134808784: 134808812, 134808785: 134808813, 134816416: 134816444, 134816417: 134816445, 135025036: 135025624, 135025037: 135025625, 135025140: 135025728, 135025141: 135025729, 135025412: 135026000, 135025413: 135026001, 135026008: 135026596, 135026009: 135026597, 135669796: 135710792, 135669797: 135710793, 135670872: 135711868, 135670873: 135711869, 135699400: 135740396, 135699401: 135740397, 135879064: 135920060, 135879065: 135920061, 135999620: 136040616, 135999621: 136040617, 136019272: 136060268, 136093012: 136134008, 136093013: 136134009, 136103916: 136144912, 136103917: 136144913, 136588064: 136629060, 136588065: 136629061, 136610076: 136651072, 136610077: 136651073, 136610904: 136651900, 136610905: 136651901, 136611084: 136652080, 136611085: 136652081, 136611280: 136652276, 136611281: 136652277, 136686464: 136727460, 136686465: 136727461, 136688968: 136729964, 136688969: 136729965, 136689332: 136730328, 136689333: 136730329, 136689568: 136730564, 136689569: 136730565, 136690012: 136731008, 136690013: 136731009, 136765760: 136806756, 136770732: 136811728, 136784124: 136825120, 136784125: 136825121, 137541717: 137582717, 137541721: 137582721, 137541722: 137582722, 137541741: 137582741, 137979774: 138020774, 137980950: 138021950, 134832673: 134833249, 137225873: 137266873, 137226241: 137267241, 134836301: 134836877, 139063372: 139104432, 142560872: 142601932, 139022896: 139063956, 135669776: 135710792, 135669777: 135710793, 135670852: 135711868, 135670853: 135711869, 135699380: 135740396, 135699381: 135740397, 135879044: 135920060, 135879045: 135920061, 135999600: 136040616, 135999601: 136040617, 136019252: 136060268, 136092992: 136134008, 136092993: 136134009, 136103896: 136144912, 136103897: 136144913, 136588044: 136629060, 136588045: 136629061, 136610056: 136651072, 136610057: 136651073, 136610884: 136651900, 136610885: 136651901, 136611064: 136652080, 136611065: 136652081, 136611260: 136652276, 136611261: 136652277, 136686444: 136727460, 136686445: 136727461, 136688948: 136729964, 136688949: 136729965, 136689312: 136730328, 136689313: 136730329, 136689548: 136730564, 136689549: 136730565, 136689992: 136731008, 136689993: 136731009, 136765740: 136806756, 136770712: 136811728, 136784104: 136825120, 136784105: 136825121, 137541701: 137582717, 137541705: 137582721, 137541706: 137582722, 137541725: 137582741, 137979758: 138020774, 137980934: 138021950, 137225857: 137266873, 137226225: 137267241, 139063356: 139104432, 142560856: 142601932, 139022880: 139063956, 136743621: 136784637, 136710893: 136751909, 136736789: 136777805, 136748113: 136789129, 134618917: 134618917}
+ def relocate(d):
+     return {k: MAP.get(v,v) if k in ('cb','cb1','saved','script','native','menu','savecb','introtext') else relocate(v) if k=='talk' and isinstance(v,dict) else v for k,v in d.items()}
+--- /dev/null
++++ b/host/mixed_action_watch.py
+@@ -0,0 +1,53 @@
++"""Read-only Patch59 mixed-action faint watchdog. No guest writes or inputs.
++Corroborate the exact native B printer with a same-frame neutral X32 receipt.
++Only terminate observation; never grant input or modify printer state.
++"""
++from pathlib import Path
++from tactical_audit32 import decode,u16,u32
++from faint_watch import FAINT_CURSOR,RUN_ACTIONS,WAIT_STRING
++LIMIT=1200
++
++def identity(v,s):
++    if len(v)!=95 or v[0]!=13 or v[4]!=0x03020100 or not v[1] or v[82]!=v[1] or not v[93] or v[8] or v[79]!=FAINT_CURSOR or v[92]!=RUN_ACTIONS or not v[86] or not v[87] or v[89]&255!=2 or (v[88]>>16)&255:
++        return None
++    actor=v[9]&255;foe=v[85];move=v[9]>>16
++    if actor not in (0,2) or foe not in (1,3) or not 0<move<936 or (v[9]>>8)&255!=foe or v[3]!=1<<actor or v[7]!=1<<(actor^2):return None
++    off=13+9*actor
++    if v[off]!=WAIT_STRING or v[off+1]!=0x001a000f:return None
++    party=(v[5]&65535,v[5]>>16,v[6]&65535,v[6]>>16);hp=tuple(v[19+9*i]>>16 for i in range(4));n=s['notice']
++    if any(i>=6 for i in party) or party[0]==party[2] or party[1]==party[3] or hp[actor^2] or hp[foe] or not hp[actor] or not hp[foe^2]:return None
++    if (s['flags']!=13 or s['count']!=4 or s['res']!=v[1] or s['turn']!=v[2] or s['party']!=party or s['positions']!=(0,1,2,3) or s['controllers']!=(1,3,1,3) or s['attacker']!=actor or s['target']!=foe or s['current']!=move or s['outcome'] or any(s['keys']) or s['absent']!=v[7] or s['exec']!=v[3] or s['cb'][actor]!=WAIT_STRING or tuple(u16(m,42) for m in s['mons'])!=hp):return None
++    if v[83].to_bytes(4,'little')+v[84].to_bytes(4,'little')!=n[4:12]:return None
++    if (u32(n,0)!=s['res'] or u16(n,4)!=s['turn'] or tuple(n[6:10])!=party or n[10]!=5 or u16(n,12+actor)!=move or n[16+actor//2]!=foe or n[18:20]!=b'\x0f\x0f'):return None
++    if s['req'][actor][:4]!=b'\x0f\x00\x1a\x00' or any(s['mons'][i][141] for i in (1,3)):return None
++    return (s['res'],s['turn'],actor,foe,move,party,hp,s['absent'],s['exec'],bytes(n),v[79],v[92],v[93])
++
++class MixedActionWatch:
++    def __init__(self):self.last=None;self.start=None;self.b=None;self.frame=None;self.last_x=None
++    def observe(self,frame,v,s):
++        k=identity(v,s)
++        if self.frame is not None and frame<=self.frame:raise ValueError('nonmonotonic mixed-action samples')
++        self.frame=frame
++        if k is None or k!=self.last:
++            self.last=k;self.start=frame if k is not None else None;return False
++        return frame-self.start>=LIMIT
++    def check_log(self,path,after):
++        with Path(path).open('rb') as f:
++            f.seek(after)
++            for l in f:
++                if l.startswith(b'BEND '):self.last=self.start=self.b=self.frame=self.last_x=None
++                elif l.startswith(b'B '):
++                    q=l.split();self.b=(int(q[1]),[int(x,16) for x in q[2:]])
++                elif l.startswith(b'X32 '):
++                    s=decode(l.decode());frame=s['frame']
++                    if self.last_x is not None and frame!=self.last_x+1:self.last=self.start=None
++                    self.last_x=frame
++                    if self.b is None or self.b[0]!=frame:
++                        # Sparse B records: retain only if the neutral action and receipt
++                        # remain consistent; never trigger without a fresh B corroboration.
++                        if self.last is not None:
++                            r,t,a,b,m,p,h,absent,ex,n,*_=self.last
++                            if (s['res'],s['turn'],s['attacker'],s['target'],s['current'],s['party'],tuple(u16(x,42) for x in s['mons']),s['absent'],s['exec'],s['notice'])!=(r,t,a,b,m,p,h,absent,ex,n) or any(s['keys']) or s['outcome'] or s['cb'][a]!=WAIT_STRING:self.last=self.start=None
++                        continue
++                    if self.observe(frame,self.b[1],s):return True
++        return False
+--- a/host/owner_choice_plan.py
++++ b/host/owner_choice_plan.py
+@@ -4,7 +4,7 @@
+ """
+ import re, json, hashlib, argparse
+ from pathlib import Path
+-READY=re.compile(r'^RP (\d+) result 2 cb 0826a87d controller 08062f31 resources ([0-9a-f]{8}) battler ([02]) exec (\d+) fade 0 cursor ([0-5]) prev ([0-6]) indices ([0-5]),([0-5]) order ([0-5]{6}) keys 00000000 style 0 menu 1/1/1 exit 08061f25 task 08270da5 internal [0-9a-f]{8} input 1 party (.*)$')
++READY=re.compile(r'^RP (\d+) result 2 cb 0826ab25 controller 08062f31 resources ([0-9a-f]{8}) battler ([02]) exec (\d+) fade 0 cursor ([0-5]) prev ([0-6]) indices ([0-5]),([0-5]) order ([0-5]{6}) keys 00000000 style 0 menu 1/1/1 exit 08061f25 task 0827104d internal [0-9a-f]{8} input 1 party (.*)$')
+ PART=re.compile(r'([0-9a-f]{8}):([0-9a-f]{8}):(\d+):(\d+):([01])')
+ 
+ def need(ok,msg):
+@@ -34,7 +34,7 @@
+     Command33 return, exact chosen slot/order, completion and fresh automatic move.
+     The validator does not authorize a key or resume execution."""
+     need(p.get('result')=='OWNER_PLAN_OFFLINE_ONLY','explicit owner plan required')
+-    need(r['owner_identity']==p['identity'] and r['owner_displayed_slot']==p['displayed_slot'] and r['menu_action_id']==13 and r['selection_task']==0x082739e1 and r['owner_confirm_frame']>p['frame'],'wrong owner choice or Send Out action')
++    need(r['owner_identity']==p['identity'] and r['owner_displayed_slot']==p['displayed_slot'] and r['menu_action_id']==13 and r['selection_task']==0x08273c89 and r['owner_confirm_frame']>p['frame'],'wrong owner choice or Send Out action')
+     need(r['key_release_frame']==r['owner_confirm_frame']+1 and r['released_keys']==0 and r['subsequent_combat_keys']==0,'neutral release/continuity missing')
+     need(r['resources']==p['resources'] and r['battler']==p['battler'] and r['return_command']==33 and r['return_slot']==p['native_slot'] and r['return_order']==p['expected_return_order'] and r['return_frame']>r['key_release_frame'],'wrong native chosen-mon response')
+     need(r['pending_cleared'] is True and r['completion_frame']>=r['return_frame'] and r['active_slot']==p['native_slot'] and r['active_identity']==p['identity'] and r['active_species']==p['species'] and r['active_hp']>0 and r['battle_callback']==0x0808f8d1 and r['replacement_frame']>=r['completion_frame'],'native replacement incomplete')
+--- a/host/owner_config.py
++++ b/host/owner_config.py
+@@ -1,7 +1,7 @@
+ """Explicit opt-in owner choice. No default and no identity substitution."""
+ import re
+-AUTH='SG_PATCH58_OWNER_CHOICE_AUTHORIZED'
+-CHOICE='SG_PATCH58_OWNER_CHOICE'
++AUTH='SG_PATCH59_OWNER_CHOICE_AUTHORIZED'
++CHOICE='SG_PATCH59_OWNER_CHOICE'
+ def parse_owner(env):
+     auth=env.get(AUTH);value=env.get(CHOICE)
+     if auth is None and value is None:return None
+@@ -10,7 +10,7 @@
+     if not m or not 1<=int(m[4])<1579:raise ValueError('exact slot, identity and species required')
+     return dict(displayed_slot=int(m[1]),identity=m[2]+':'+m[3],species=int(m[4]),command='owner-select '+value)
+ 
+-FULL_AUTH='SG_PATCH58_FULL_TRAINER_AUTHORIZED'
++FULL_AUTH='SG_PATCH59_FULL_TRAINER_AUTHORIZED'
+ def full_mode(env,owner):
+     value=env.get(FULL_AUTH)
+     if value is None:return False
+--- a/host/owner_select.h
++++ b/host/owner_select.h
+@@ -2,10 +2,10 @@
+ #define SG_OWNER_SELECT_H
+ /* Patch27 host-only explicit one-use selection. Included after neutral probe.
+  * No guest writes, no general combat input. Keep gate HOLD through entire test. */
+-#define OC_SELECTION 0x082739e1u
+-#define OC_CLOSE 0x0826b205u
+-#define OC_RESHOW 0x082421b5u
+-#define OC_RESHOW_SETUP 0x0824253du
++#define OC_SELECTION 0x08273c89u
++#define OC_CLOSE 0x0826b4adu
++#define OC_RESHOW 0x0824245du
++#define OC_RESHOW_SETUP 0x082427e5u
+ #define OC_SWITCH_END 0x0806a655u
+ #define OC_SWITCH_SOUND_END 0x0806a6a5u
+ #define OC_PLAYER_RUN 0x08061cc5u
+@@ -161,7 +161,7 @@
+  return 0;
+ }
+ static void owner_select(const char*line){
+- const char*auth=getenv("SG_PATCH58_OWNER_CHOICE_AUTHORIZED"),*choice=getenv("SG_PATCH58_OWNER_CHOICE");
++ const char*auth=getenv("SG_PATCH59_OWNER_CHOICE_AUTHORIZED"),*choice=getenv("SG_PATCH59_OWNER_CHOICE");
+  unsigned slot,pid,ot,species;char extra;OCView v={0},prior={0};
+  if(oc_used)goto reject;
+  oc_used=true;
+--- a/host/patch22_pins.py
++++ b/host/patch22_pins.py
+@@ -1,4 +1,4 @@
+-MAP22 = {134628041: 134628041, 134629341: 134629341, 134633345: 134633345, 134653801: 134653805, 134805616: 134805712, 134805617: 134805713, 134808716: 134808812, 134808717: 134808813, 134816096: 134816444, 134816097: 134816445, 135024716: 135025624, 135024717: 135025625, 135024820: 135025728, 135024821: 135025729, 135025092: 135026000, 135025093: 135026001, 135025688: 135026596, 135025689: 135026597, 135669108: 135710112, 135669109: 135710113, 135670184: 135711188, 135670185: 135711189, 135698712: 135739716, 135698713: 135739717, 135878376: 135919380, 135878377: 135919381, 135998932: 136039936, 135998933: 136039937, 136018584: 136059588, 136092324: 136133328, 136092325: 136133329, 136103228: 136144232, 136103229: 136144233, 136587376: 136628380, 136587377: 136628381, 136609388: 136650392, 136609389: 136650393, 136610216: 136651220, 136610217: 136651221, 136610396: 136651400, 136610397: 136651401, 136610592: 136651596, 136610593: 136651597, 136685776: 136726780, 136685777: 136726781, 136688280: 136729284, 136688281: 136729285, 136688644: 136729648, 136688645: 136729649, 136688880: 136729884, 136688881: 136729885, 136689324: 136730328, 136689325: 136730329, 136765072: 136806076, 136770044: 136811048, 136783436: 136824440, 136783437: 136824441, 137539821: 137582037, 137539825: 137582041, 137539826: 137582042, 137539845: 137582061, 137977878: 138020094, 137979054: 138021270, 134805596: 134805712, 134805597: 134805713, 134808696: 134808812, 134808697: 134808813, 134816328: 134816444, 134816329: 134816445, 135024948: 135025624, 135024949: 135025625, 135025052: 135025728, 135025053: 135025729, 135025324: 135026000, 135025325: 135026001, 135025920: 135026596, 135025921: 135026597, 135669340: 135710112, 135669341: 135710113, 135670416: 135711188, 135670417: 135711189, 135698944: 135739716, 135698945: 135739717, 135878608: 135919380, 135878609: 135919381, 135999164: 136039936, 135999165: 136039937, 136018816: 136059588, 136092556: 136133328, 136092557: 136133329, 136103460: 136144232, 136103461: 136144233, 136587608: 136628380, 136587609: 136628381, 136609620: 136650392, 136609621: 136650393, 136610448: 136651220, 136610449: 136651221, 136610628: 136651400, 136610629: 136651401, 136610824: 136651596, 136610825: 136651597, 136686008: 136726780, 136686009: 136726781, 136688512: 136729284, 136688513: 136729285, 136688876: 136729648, 136688877: 136729649, 136689112: 136729884, 136689113: 136729885, 136689556: 136730328, 136689557: 136730329, 136765304: 136806076, 136770276: 136811048, 136783668: 136824440, 136783669: 136824441, 137541261: 137582037, 137541265: 137582041, 137541266: 137582042, 137541285: 137582061, 137979318: 138020094, 137980494: 138021270, 134832585: 134833249, 137225417: 137266193, 137225785: 137266561, 134653521: 134653525, 134614449: 134614449, 134836213: 134836877, 134623185: 134623185, 134623025: 134623025, 134644813: 134644817, 139062916: 139103752, 142560416: 142601252, 139022440: 139063276, 134805684: 134805712, 134805685: 134805713, 134808784: 134808812, 134808785: 134808813, 134816416: 134816444, 134816417: 134816445, 135025036: 135025624, 135025037: 135025625, 135025140: 135025728, 135025141: 135025729, 135025412: 135026000, 135025413: 135026001, 135026008: 135026596, 135026009: 135026597, 135669796: 135710112, 135669797: 135710113, 135670872: 135711188, 135670873: 135711189, 135699400: 135739716, 135699401: 135739717, 135879064: 135919380, 135879065: 135919381, 135999620: 136039936, 135999621: 136039937, 136019272: 136059588, 136093012: 136133328, 136093013: 136133329, 136103916: 136144232, 136103917: 136144233, 136588064: 136628380, 136588065: 136628381, 136610076: 136650392, 136610077: 136650393, 136610904: 136651220, 136610905: 136651221, 136611084: 136651400, 136611085: 136651401, 136611280: 136651596, 136611281: 136651597, 136686464: 136726780, 136686465: 136726781, 136688968: 136729284, 136688969: 136729285, 136689332: 136729648, 136689333: 136729649, 136689568: 136729884, 136689569: 136729885, 136690012: 136730328, 136690013: 136730329, 136765760: 136806076, 136770732: 136811048, 136784124: 136824440, 136784125: 136824441, 137541717: 137582037, 137541721: 137582041, 137541722: 137582042, 137541741: 137582061, 137979774: 138020094, 137980950: 138021270, 134832673: 134833249, 137225873: 137266193, 137226241: 137266561, 134836301: 134836877, 139063372: 139103752, 142560872: 142601252, 139022896: 139063276, 135669776: 135710112, 135669777: 135710113, 135670852: 135711188, 135670853: 135711189, 135699380: 135739716, 135699381: 135739717, 135879044: 135919380, 135879045: 135919381, 135999600: 136039936, 135999601: 136039937, 136019252: 136059588, 136092992: 136133328, 136092993: 136133329, 136103896: 136144232, 136103897: 136144233, 136588044: 136628380, 136588045: 136628381, 136610056: 136650392, 136610057: 136650393, 136610884: 136651220, 136610885: 136651221, 136611064: 136651400, 136611065: 136651401, 136611260: 136651596, 136611261: 136651597, 136686444: 136726780, 136686445: 136726781, 136688948: 136729284, 136688949: 136729285, 136689312: 136729648, 136689313: 136729649, 136689548: 136729884, 136689549: 136729885, 136689992: 136730328, 136689993: 136730329, 136765740: 136806076, 136770712: 136811048, 136784104: 136824440, 136784105: 136824441, 137541701: 137582037, 137541705: 137582041, 137541706: 137582042, 137541725: 137582061, 137979758: 138020094, 137980934: 138021270, 137225857: 137266193, 137226225: 137266561, 139063356: 139103752, 142560856: 142601252, 139022880: 139063276, 136743621: 136783957, 136710893: 136751229, 136736789: 136777125, 136748113: 136788449, 134618917: 134618917}
++MAP22 = {134628041: 134628041, 134629341: 134629341, 134633345: 134633345, 134653801: 134653805, 134805616: 134805712, 134805617: 134805713, 134808716: 134808812, 134808717: 134808813, 134816096: 134816444, 134816097: 134816445, 135024716: 135025624, 135024717: 135025625, 135024820: 135025728, 135024821: 135025729, 135025092: 135026000, 135025093: 135026001, 135025688: 135026596, 135025689: 135026597, 135669108: 135710792, 135669109: 135710793, 135670184: 135711868, 135670185: 135711869, 135698712: 135740396, 135698713: 135740397, 135878376: 135920060, 135878377: 135920061, 135998932: 136040616, 135998933: 136040617, 136018584: 136060268, 136092324: 136134008, 136092325: 136134009, 136103228: 136144912, 136103229: 136144913, 136587376: 136629060, 136587377: 136629061, 136609388: 136651072, 136609389: 136651073, 136610216: 136651900, 136610217: 136651901, 136610396: 136652080, 136610397: 136652081, 136610592: 136652276, 136610593: 136652277, 136685776: 136727460, 136685777: 136727461, 136688280: 136729964, 136688281: 136729965, 136688644: 136730328, 136688645: 136730329, 136688880: 136730564, 136688881: 136730565, 136689324: 136731008, 136689325: 136731009, 136765072: 136806756, 136770044: 136811728, 136783436: 136825120, 136783437: 136825121, 137539821: 137582717, 137539825: 137582721, 137539826: 137582722, 137539845: 137582741, 137977878: 138020774, 137979054: 138021950, 134805596: 134805712, 134805597: 134805713, 134808696: 134808812, 134808697: 134808813, 134816328: 134816444, 134816329: 134816445, 135024948: 135025624, 135024949: 135025625, 135025052: 135025728, 135025053: 135025729, 135025324: 135026000, 135025325: 135026001, 135025920: 135026596, 135025921: 135026597, 135669340: 135710792, 135669341: 135710793, 135670416: 135711868, 135670417: 135711869, 135698944: 135740396, 135698945: 135740397, 135878608: 135920060, 135878609: 135920061, 135999164: 136040616, 135999165: 136040617, 136018816: 136060268, 136092556: 136134008, 136092557: 136134009, 136103460: 136144912, 136103461: 136144913, 136587608: 136629060, 136587609: 136629061, 136609620: 136651072, 136609621: 136651073, 136610448: 136651900, 136610449: 136651901, 136610628: 136652080, 136610629: 136652081, 136610824: 136652276, 136610825: 136652277, 136686008: 136727460, 136686009: 136727461, 136688512: 136729964, 136688513: 136729965, 136688876: 136730328, 136688877: 136730329, 136689112: 136730564, 136689113: 136730565, 136689556: 136731008, 136689557: 136731009, 136765304: 136806756, 136770276: 136811728, 136783668: 136825120, 136783669: 136825121, 137541261: 137582717, 137541265: 137582721, 137541266: 137582722, 137541285: 137582741, 137979318: 138020774, 137980494: 138021950, 134832585: 134833249, 137225417: 137266873, 137225785: 137267241, 134653521: 134653525, 134614449: 134614449, 134836213: 134836877, 134623185: 134623185, 134623025: 134623025, 134644813: 134644817, 139062916: 139104432, 142560416: 142601932, 139022440: 139063956, 134805684: 134805712, 134805685: 134805713, 134808784: 134808812, 134808785: 134808813, 134816416: 134816444, 134816417: 134816445, 135025036: 135025624, 135025037: 135025625, 135025140: 135025728, 135025141: 135025729, 135025412: 135026000, 135025413: 135026001, 135026008: 135026596, 135026009: 135026597, 135669796: 135710792, 135669797: 135710793, 135670872: 135711868, 135670873: 135711869, 135699400: 135740396, 135699401: 135740397, 135879064: 135920060, 135879065: 135920061, 135999620: 136040616, 135999621: 136040617, 136019272: 136060268, 136093012: 136134008, 136093013: 136134009, 136103916: 136144912, 136103917: 136144913, 136588064: 136629060, 136588065: 136629061, 136610076: 136651072, 136610077: 136651073, 136610904: 136651900, 136610905: 136651901, 136611084: 136652080, 136611085: 136652081, 136611280: 136652276, 136611281: 136652277, 136686464: 136727460, 136686465: 136727461, 136688968: 136729964, 136688969: 136729965, 136689332: 136730328, 136689333: 136730329, 136689568: 136730564, 136689569: 136730565, 136690012: 136731008, 136690013: 136731009, 136765760: 136806756, 136770732: 136811728, 136784124: 136825120, 136784125: 136825121, 137541717: 137582717, 137541721: 137582721, 137541722: 137582722, 137541741: 137582741, 137979774: 138020774, 137980950: 138021950, 134832673: 134833249, 137225873: 137266873, 137226241: 137267241, 134836301: 134836877, 139063372: 139104432, 142560872: 142601932, 139022896: 139063956, 135669776: 135710792, 135669777: 135710793, 135670852: 135711868, 135670853: 135711869, 135699380: 135740396, 135699381: 135740397, 135879044: 135920060, 135879045: 135920061, 135999600: 136040616, 135999601: 136040617, 136019252: 136060268, 136092992: 136134008, 136092993: 136134009, 136103896: 136144912, 136103897: 136144913, 136588044: 136629060, 136588045: 136629061, 136610056: 136651072, 136610057: 136651073, 136610884: 136651900, 136610885: 136651901, 136611064: 136652080, 136611065: 136652081, 136611260: 136652276, 136611261: 136652277, 136686444: 136727460, 136686445: 136727461, 136688948: 136729964, 136688949: 136729965, 136689312: 136730328, 136689313: 136730329, 136689548: 136730564, 136689549: 136730565, 136689992: 136731008, 136689993: 136731009, 136765740: 136806756, 136770712: 136811728, 136784104: 136825120, 136784105: 136825121, 137541701: 137582717, 137541705: 137582721, 137541706: 137582722, 137541725: 137582741, 137979758: 138020774, 137980934: 138021950, 137225857: 137266873, 137226225: 137267241, 139063356: 139104432, 142560856: 142601932, 139022880: 139063956, 136743621: 136784637, 136710893: 136751909, 136736789: 136777805, 136748113: 136789129, 134618917: 134618917}
+ 
+ def relocate_b(v):
+     z=v.copy()
+--- a/host/replacement_probe.h
++++ b/host/replacement_probe.h
+@@ -9,9 +9,9 @@
+ #define RP_BATTLE 0x0808f8d1u
+ #define RP_OPEN 0x08062fd1u
+ #define RP_WAIT 0x08062f31u
+-#define RP_INIT 0x08272855u
+-#define RP_MENU 0x0826a87du
+-#define RP_TASK 0x08270da5u
++#define RP_INIT 0x08272afdu
++#define RP_MENU 0x0826ab25u
++#define RP_TASK 0x0827104du
+ #define RP_EXIT 0x08061f25u
+ #define RP_PARTY_BYTES 576u
+ typedef struct {
+--- a/host/replay_bytecode.py
++++ b/host/replay_bytecode.py
+@@ -30,7 +30,7 @@
+ for f in range(1510,1631):
+  s=sample(rows[f]);rt.feed(g,s);ck(rt.lib.phase(g)==1)
+ s=sample(rows[1630]);ck(rt.allow(g,s,3,1));ck(step.next_talk(rows[1630])=='talk 1 1');rt.lib.accept(g,C.byref(s),3,1)
+-s=sample(rows[1631]);ck(s.scriptmode==1 and s.script==0x083355da and s.native==0x0824c89d and s.keys==0x00010001);rt.feed(g,s);ck(rt.lib.phase(g)==1);ck(rt.allow(g,s,0,0));ck(step.next_talk(rows[1631]) is None)
++s=sample(rows[1631]);ck(s.scriptmode==1 and s.script==0x08335882 and s.native==0x0824cb45 and s.keys==0x00010001);rt.feed(g,s);ck(rt.lib.phase(g)==1);ck(rt.allow(g,s,0,0));ck(step.next_talk(rows[1631]) is None)
+ for i in range(1,5):
+  for k in range(1,1024):ck(not rt.allow(g,s,i,k))
+ # A repeated observation of the exact bytecode intermediate must HOLD.
+--- a/host/replay_native.py
++++ b/host/replay_native.py
+@@ -26,7 +26,7 @@
+ for f in (2084,2324):
+  s=sample(snap(f,1));assert not rt.allow(g,s,3,1);n+=1
+  # Exact old recorded guard fields retained; extra printer/task/key/string fields weren't captured.
+- for k,v in dict(boxmode=2,boxvisible=1,drawcount=1,drawstate=3,textmatch=1,activeprinters=1,printervalid=1,pstate=2,pprompt=0xfb,introtext=0x083a0996,printer=0x02020000,pchar=0x0203d595).items():setattr(s,k,v)
++ for k,v in dict(boxmode=2,boxvisible=1,drawcount=1,drawstate=3,textmatch=1,activeprinters=1,printervalid=1,pstate=2,pprompt=0xfb,introtext=0x083a0c3e,printer=0x02020000,pchar=0x0203d595).items():setattr(s,k,v)
+  assert rt.allow(g,s,3,1);n+=1
+  for key in ('choice','keys','slide'):
+   setattr(s,key,1);assert not rt.allow(g,s,3,1);n+=1;setattr(s,key,0)
+--- a/host/replay_traces.py
++++ b/host/replay_traces.py
+@@ -11,7 +11,7 @@
+ for n in ['feed','allowed','phase','resume','arm','free_gate','accept']:
+  f=getattr(lib,n);f.argtypes=[C.c_void_p]+([] if n in ('phase','free_gate') else [C.POINTER(S)])+([C.c_int,C.c_uint] if n in ('allowed','accept') else [])
+  if n in ('feed','free_gate','accept'):f.restype=None
+-FIELD=0x081d6569; FIELD1=0x081d3ad1; INIT=0x080922bd; MAIN=0x0808f8d1; WILD_END=0x080c5551; TRAINER_END=0x080c57a5
++FIELD=0x081d6811; FIELD1=0x081d3d79; INIT=0x080922bd; MAIN=0x0808f8d1; WILD_END=0x080c5551; TRAINER_END=0x080c57a5
+ checks=0
+ def ck(x):
+  global checks;checks+=1;assert x,checks
+@@ -58,7 +58,7 @@
+ s=sample(good[4547],True,in_=1,saved=TRAINER_END,trainer=343);feed(g,s);ck(not allow(g,s,3,1));ck(ends==[(6507,1,13)])
+ s=sample(good[6948],True,outcome=1,trainerflag=1,saved=TRAINER_END);feed(g,s);ck(lib.phase(g)==4);ck(not lib.arm(g,C.byref(s)));feed(g,s,30);ck(lib.phase(g)==5);ck(lib.arm(g,C.byref(s)));ck(allow(g,s,4,8));lib.accept(g,C.byref(s),4,8);
+ # Model the exact allowed menu/cursor actions between actual recorded save endpoints.
+-s.starttask=1;s.locked=1;s.menu=0x082656d9;s.numactions=8;s.cursor=5;s.action=5;ck(allow(g,s,4,1));lib.accept(g,C.byref(s),4,1);s.menu=0x082652c5;s.savecb=0x0826551d;s.yescursor=0;ck(allow(g,s,4,1));lib.accept(g,C.byref(s),4,1);
++s.starttask=1;s.locked=1;s.menu=0x08265981;s.numactions=8;s.cursor=5;s.action=5;ck(allow(g,s,4,1));lib.accept(g,C.byref(s),4,1);s.menu=0x0826556d;s.savecb=0x082657c5;s.yescursor=0;ck(allow(g,s,4,1));lib.accept(g,C.byref(s),4,1);
+ # Actual save menu callbacks/cursor not recorded; covered by C unit cases. Reuse actual native counter104 snapshot.
+ s=sample(good[7661],True,trainerflag=1);feed(g,s,30);ck(lib.phase(g)==7);lib.free_gate(g)
+ print(f'PASS {checks} historical snapshot replay assertions; 13 leaked spans/196 frames denied in replay; Patch20 manual opening A denied. Missing hidden fields modeled, not observed.')
+--- a/host/residual_exp_watch.h
++++ b/host/residual_exp_watch.h
+@@ -6,7 +6,7 @@
+ #define RX_LIMIT 1200u
+ #define RX_NATIVE_WORDS 10u
+ static bool exp_scope(const uint32_t*v,unsigned n,bool team){
+- if(!v||n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e8442u||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
++ if(!v||n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e86eau||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u))return false;
+  unsigned foe=v[85],actor=v[3]==1u?0u:v[3]==4u?2u:4u;
+  if((foe!=1u&&foe!=3u)||actor>=4u||((v[9]>>8)&255u)!=foe||v[7]&(5u|(1u<<foe))||v[7]&~15u)return false;
+  unsigned i=13+9*actor;
+--- a/host/residual_mixed_watch.h
++++ b/host/residual_mixed_watch.h
+@@ -4,7 +4,7 @@
+  * Read-only: no key injection, no native state mutation. */
+ #define MW_LIMIT 1200u
+ static bool mw_scope(const uint32_t*v,unsigned n){
+- if(!v||n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e8411u||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u)||(v[81]>>24)!=1u)return false;
++ if(!v||n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e86b9u||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u)||(v[81]>>24)!=1u)return false;
+  unsigned victim=v[85],actor=v[9]&255u;
+  if((victim!=1u&&victim!=3u)||actor!=victim||v[3]!=(1u<<actor)||(v[7]&(5u|(1u<<actor)))||v[7]&~15u)return false;
+  unsigned i=13+9*actor;
+--- a/host/residual_owned_watch.h
++++ b/host/residual_owned_watch.h
+@@ -4,7 +4,7 @@
+  * Read-only: no key injection, no native state mutation. */
+ #define RW_LIMIT 1200u
+ static bool rw_scope(const uint32_t*v,unsigned n){
+- if(n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e8411u||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u)||(v[81]>>24)!=1u)return false;
++ if(n!=95||v[0]!=13u||!v[1]||v[82]!=v[1]||!v[93]||v[8]||v[4]!=0x03020100u||v[92]!=0x0809728du||v[79]!=0x082e86b9u||!v[86]||v[87]<0x0200216cu||v[87]>=0x02002315u||(v[89]&255u)!=2u||((v[88]>>16)&255u)||(v[81]>>24)!=1u)return false;
+  unsigned victim=v[85],actor=v[9]&255u;
+  if((victim!=0u&&victim!=2u)||(actor!=1u&&actor!=3u)||v[3]!=(1u<<actor)||(v[7]&(5u|(1u<<actor)))||v[7]&~15u)return false;
+  unsigned i=13+9*actor;
+--- a/host/save_preflight.py
++++ b/host/save_preflight.py
+@@ -15,7 +15,7 @@
+ BX16, BX17, BX18, BX19 = (int.from_bytes(v, 'little') for v in (b'BX16', b'BX17', b'BX18', b'BX19'))
+ MARKER = 34740 - 8 * DATA
+ TAIL = 0x349A - 3 * DATA
+-ROM_SHA = '8613f741ad36bc6cbac702d9043ed0f5159009e88ae04364e4582a9ccb436f02'
++ROM_SHA = 'c04ced8ff38684fda9dbb8d529c99f695397870c22fa940564abdd9c69595186'
+ 
+ 
+ def require(ok, msg):
+--- a/host/step.py
++++ b/host/step.py
+@@ -43,23 +43,23 @@
+  if (x,y)==(46,23) and s['facing']!=2:return 64
+  return 0
+ def next_nav(s):
+- if s['phase']!=1 or s['cb']!=0x081d6569 or s['cb1']!=0x081d3ad1 or any(s[k] for k in ('in','transition','lock','fade','flag','task')) or not s['valid'] or (s['mapg'],s['mapn'],s['party'],s['counter'],s['status'])!=(0,26,6,106,2):return None
++ if s['phase']!=1 or s['cb']!=0x081d6811 or s['cb1']!=0x081d3d79 or any(s[k] for k in ('in','transition','lock','fade','flag','task')) or not s['valid'] or (s['mapg'],s['mapn'],s['party'],s['counter'],s['status'])!=(0,26,6,106,2):return None
+  k=route_key(s);return f'nav 4 {k}' if k else None
+ def next_talk(s):
+  t=s.get('talk',{})
+  if not t or t.get('frame')!=s['frame']:return None
+- if (s['phase'],s['cb'],s['cb1'],s['mapg'],s['mapn'],s['party'],s['counter'],s['trainer'],s['flag'],s['x'],s['y'],s['ox'],s['oy'],s['facing'],s['status'],s['mode'],s['lock'])!=(1,0x081d6569,0x081d3ad1,0,26,6,106,343,0,46,23,46,23,2,0,2,1):return None
++ if (s['phase'],s['cb'],s['cb1'],s['mapg'],s['mapn'],s['party'],s['counter'],s['trainer'],s['flag'],s['x'],s['y'],s['ox'],s['oy'],s['facing'],s['status'],s['mode'],s['lock'])!=(1,0x081d6811,0x081d3d79,0,26,6,106,343,0,46,23,46,23,2,0,2,1):return None
+  if not s['valid'] or any(s[k] for k in ('in','transition','fade','menu','savecb','task')):return None
+- if any(t[k] for k in ('pending','choice','keys','disabled','autoscroll')) or t['introtext']!=0x083a0996 or not t['textmatch']:return None
+- if (t['stage'],s['script'],s['native'],t['boxmode'],t['boxvisible'],t['drawcount'],t['drawstate'],t['slide'],t['activeprinters'],t['printervalid'],t['pstate'],t['pchar'],t['pprompt'])==(0,0x083355d9,0x0816c9d5,2,1,1,3,0,1,1,2,0x0203d595,0xfb) and t['printer']:return 'talk 1 1'
+- if (t['stage'],s['script'],s['native'],t['boxmode'],t['boxvisible'],t['drawcount'],t['activeprinters'])==(1,0x083355da,0x0824c89d,0,1,0,0):return 'talk 1 1'
++ if any(t[k] for k in ('pending','choice','keys','disabled','autoscroll')) or t['introtext']!=0x083a0c3e or not t['textmatch']:return None
++ if (t['stage'],s['script'],s['native'],t['boxmode'],t['boxvisible'],t['drawcount'],t['drawstate'],t['slide'],t['activeprinters'],t['printervalid'],t['pstate'],t['pchar'],t['pprompt'])==(0,0x08335881,0x0816cc7d,2,1,1,3,0,1,1,2,0x0203d595,0xfb) and t['printer']:return 'talk 1 1'
++ if (t['stage'],s['script'],s['native'],t['boxmode'],t['boxvisible'],t['drawcount'],t['activeprinters'])==(1,0x08335882,0x0824cb45,0,1,0,0):return 'talk 1 1'
+  return None
+ def next_field_wait(s):
+  # Only neutral observation at the known trainer field lock. Facing is
+  # intentionally not required until the actual speech receipt admits A.
+  t=s.get('talk',{})
+  if not t or t.get('frame')!=s['frame']:return None
+- if (s['phase'],s['cb'],s['cb1'],s['mapg'],s['mapn'],s['party'],s['counter'],s['trainer'],s['flag'],s['x'],s['y'],s['ox'],s['oy'],s['lock'])!=(1,0x081d6569,0x081d3ad1,0,26,6,106,343,0,46,23,46,23,1):return None
++ if (s['phase'],s['cb'],s['cb1'],s['mapg'],s['mapn'],s['party'],s['counter'],s['trainer'],s['flag'],s['x'],s['y'],s['ox'],s['oy'],s['lock'])!=(1,0x081d6811,0x081d3d79,0,26,6,106,343,0,46,23,46,23,1):return None
+  if not s['valid'] or any(s[k] for k in ('in','transition','fade','menu','savecb','task')) or t['choice']:return None
+  if s['mode'] not in (0,1,2) or s['status'] not in (0,1):return None
+  # C bridge still checks every frame and stops on HOLD/manual decision.
+--- a/host/supervise.py
++++ b/host/supervise.py
+@@ -4,7 +4,7 @@
+ import ctypes, hashlib, json, os, signal, subprocess, sys, time
+ from pathlib import Path
+ from owner_config import parse_owner,full_mode
+-PINS={'test.gba': '8613f741ad36bc6cbac702d9043ed0f5159009e88ae04364e4582a9ccb436f02', 'test.sav': '32a0beca8d612b7bd19acccc94c001baa43656da12504833672cbf8bf467f413', 'mgba-rom-test': '4304688a0b44007cca23c9e887af17c44530fd602ee3d1e57a232da397bec769', 'bridge.so': '566bc8dd91024a7881251739249458cb1116a931a4ef47f94af34e4556d72fbb'}
++PINS={'test.gba': 'c04ced8ff38684fda9dbb8d529c99f695397870c22fa940564abdd9c69595186', 'test.sav': '32a0beca8d612b7bd19acccc94c001baa43656da12504833672cbf8bf467f413', 'mgba-rom-test': '4304688a0b44007cca23c9e887af17c44530fd602ee3d1e57a232da397bec769', 'bridge.so': '566bc8dd91024a7881251739249458cb1116a931a4ef47f94af34e4556d72fbb'}
+ LIMIT=900
+ 
+ def child_setup(parent):
+@@ -33,7 +33,7 @@
+     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+ 
+ def main():
+-    if True or os.environ.get('SG_PATCH58_NATIVE_AUTHORIZED')!='yes' or os.environ.get('SG_PATCH26_MENU_PROBE_AUTHORIZED')!='yes':raise SystemExit('HOLD: separate authorization and exact linked repin required')
++    if True or os.environ.get('SG_PATCH59_NATIVE_AUTHORIZED')!='yes' or os.environ.get('SG_PATCH26_MENU_PROBE_AUTHORIZED')!='yes':raise SystemExit('HOLD: separate authorization and exact linked repin required')
+     try:owner=parse_owner(os.environ);full=full_mode(os.environ,owner)
+     except ValueError as e:raise SystemExit('HOLD: '+str(e))
+     root=Path(__file__).resolve().parent;os.chdir(root)
+--- a/host/tactical_audit32.py
++++ b/host/tactical_audit32.py
+@@ -4,8 +4,8 @@
+ """
+ import argparse,hashlib,json,struct
+ from pathlib import Path
+-ROM_SHA='8613f741ad36bc6cbac702d9043ed0f5159009e88ae04364e4582a9ccb436f02'
+-MOVE_BASE=0x7a0ef4; MOVE_SIZE=72; MOVE_COUNT=936
++ROM_SHA='c04ced8ff38684fda9dbb8d529c99f695397870c22fa940564abdd9c69595186'
++MOVE_BASE=0x7a119c; MOVE_SIZE=72; MOVE_COUNT=936
+ SUPPORT={14:'Swords Dance',347:'Calm Mind',349:'Dragon Dance',105:'Recover',355:'Roost',115:'Reflect',113:'Light Screen',366:'Tailwind',182:'Protect',270:'Helping Hand'}
+ ALLY_HEALS={505:207,629:207}
+ HEALS={135:118,208:118,303:26,456:26,234:103,235:104,236:105,622:265}
+--- a/host/test_battle32_preflight.py
++++ b/host/test_battle32_preflight.py
+@@ -9,7 +9,7 @@
+  p=Path(td);fake=p/'battle32_supervisor.py';fake.touch();cwd=os.getcwd()
+  try:
+   with patch.object(s,'__file__',str(fake)),patch.object(s,'spawn',side_effect=AssertionError('must not spawn')) as spawn:
+-   for env,args,artifact,expected in [({},['wild'],None,'authorization'),({'SG_PATCH58_HEALER_NATIVE_AUTHORIZED':'yes'},['unknown'],None,'scope'),({'SG_PATCH58_HEALER_NATIVE_AUTHORIZED':'yes'},['wild'],'session.log','artifact'),({'SG_PATCH58_HEALER_NATIVE_AUTHORIZED':'yes'},['trainer'],None,'incorrect input')]:
++   for env,args,artifact,expected in [({},['wild'],None,'authorization'),({'SG_PATCH59_HEALER_NATIVE_AUTHORIZED':'yes'},['unknown'],None,'scope'),({'SG_PATCH59_HEALER_NATIVE_AUTHORIZED':'yes'},['wild'],'session.log','artifact'),({'SG_PATCH59_HEALER_NATIVE_AUTHORIZED':'yes'},['trainer'],None,'incorrect input')]:
+     if artifact:(p/artifact).touch()
+     with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',[str(fake)]+args):
+      try:s.main()
+--- a/host/test_bridge.c
++++ b/host/test_bridge.c
+@@ -12,7 +12,7 @@
+ static void tick(void*c){(void)c;ran++;uint32_t f=u32(bb+0x14d8)+1;memcpy(bb+0x14d8,&f,4);if(manual_after&&ran==manual_after){put32(0x03002e44,0x080647dd);put8(0x02020010,19);put32(0x02001d2c,1);}if(dialogue_after&&ran==dialogue_after){put8(0x02020024,0);}if(bytecode_after&&ran==bytecode_after){put8(0x03001f79,1);put32(0x030055ec,0x00010001);}if(transition_after&&ran==transition_after){put32(0x03005b34,0x080c53d9);put8(0x03005b38,1);}}
+ static void setup(void){memset(cb,0,sizeof cb);memset(bb,0,sizeof bb);memset(ew,0,sizeof ew);memset(iw,0,sizeof iw);*(unsigned char**)(cb+8)=bb;*(unsigned char**)(bb+0x28)=ew;*(unsigned char**)(bb+0x30)=iw;core=cb;runframe=tick;setkeys=keys;gate=(Gate){0};held=nonzero=ran=transition_after=dialogue_after=bytecode_after=manual_after=0;frame=0;put32(0x030040c4,0x02010000);put32(0x02010000,23u<<16|42);put8(0x02010005,26);put8(0x02038eb1,6);put32(0x03005af4,106);put32(0x030055c4,FIELD);put32(0x030055c0,FIELD1);put8(0x03001f75,2);put8(0x020033f0,1);put8(0x020033f2,1);put32(0x02003400,30u<<16|49);Sample x=sample();assert(x.valid&&x.x==42&&x.ox==42&&x.y==23&&x.oy==23);observe(&gate,&x);assert(gate.phase==FIELD_NAV);}
+ static void setup_talk(void){
+- setup();put32(0x02010000,23u<<16|46);put32(0x02003400,30u<<16|53);put8(0x02003408,2);put8(0x03001f74,1);put8(0x03001f75,0);put8(0x03001f79,2);put32(0x03001f7c,FIELD_WAIT);put32(0x03001f80,FIELD_CURSOR);put8(0x020023a2,0x57);put8(0x020023a3,1);put32(0x020023a4,CYBIL_TEXT);put8(0x020033b1,2);put8(0x020033b2,1);put32(0x03005b34,0x0816c5a1);put8(0x03005b38,1);put8(0x03005b3c,3);
++ setup();put32(0x02010000,23u<<16|46);put32(0x02003400,30u<<16|53);put8(0x02003408,2);put8(0x03001f74,1);put8(0x03001f75,0);put8(0x03001f79,2);put32(0x03001f7c,FIELD_WAIT);put32(0x03001f80,FIELD_CURSOR);put8(0x020023a2,0x57);put8(0x020023a3,1);put32(0x020023a4,CYBIL_TEXT);put8(0x020033b1,2);put8(0x020033b2,1);put32(0x03005b34,0x0816c849);put8(0x03005b38,1);put8(0x03005b3c,3);
+  static const unsigned char msg[]={0xd3,0xe3,0xe9,0x00,0xe0,0xe3,0xe3,0xdf,0x00,0xe7,0xe8,0xe6,0xe3,0xe2,0xdb,0xad,0xfb,0xc1,0xe3,0xe3,0xd8,0x00,0xe8,0xe6,0xd5,0xdd,0xe2,0xd9,0xe6,0xe7,0x00,0xe7,0xd9,0xd9,0xdf,0x00,0xe8,0xe3,0xe9,0xdb,0xdc,0xfe,0xe3,0xe4,0xe4,0xe3,0xe2,0xd9,0xe2,0xe8,0xe7,0x00,0xdd,0xe2,0xe7,0xe8,0xdd,0xe2,0xd7,0xe8,0xdd,0xea,0xd9,0xe0,0xed,0xad,0xff};
+  memcpy(ew+FIELD_TEXT-0x02000000,msg,sizeof msg);put32(0x0203dd4c,0x02020000);put32(0x02020000,FIELD_PROMPT_NEXT);put8(0x02020023,0xc0);put8(0x02020024,2);Sample s=sample();assert(speech_prompt(&s)&&permit(&gate,&s,TALK,1));
+ }
+@@ -57,7 +57,7 @@
+  put8(0x02001ab8,4);assert(!single_witness(v));put8(0x02001ab8,2);put32(0x02001c6c,0x0203ffff);assert(!single_witness(v));puts("PASS 5 single-witness scenarios: exact receipt/return/PP/HP read, no RAM change, rejected field/double/invalid resource");
+ }
+ static void faint_heartbeat_cases(void){
+- uint32_t v[95]={0};v[0]=TRAINER;v[1]=0x02020000;v[3]=2;v[22]=0x0806a76d;v[23]=0x001a000f;v[85]=2;v[79]=0x082e8411;v[86]=0x02022000;v[87]=0x02022008;v[89]=2;v[92]=0x08096461;v[93]=0x02030000;
++ uint32_t v[95]={0};v[0]=TRAINER;v[1]=0x02020000;v[3]=2;v[22]=0x0806a76d;v[23]=0x001a000f;v[85]=2;v[79]=0x082e86b9;v[86]=0x02022000;v[87]=0x02022008;v[89]=2;v[92]=0x08096461;v[93]=0x02030000;
+  assert(faint_heartbeat(v,95,60));assert(!faint_heartbeat(v,95,59));assert(!faint_heartbeat(v,94,60));
+  unsigned fields[]={0,1,3,22,23,79,86,87,89,92,93};for(unsigned i=0;i<sizeof fields/sizeof fields[0];i++){unsigned q=fields[i],old=v[q];v[q]=0;assert(!faint_heartbeat(v,95,60));v[q]=old;}
+  v[85]=1;assert(!faint_heartbeat(v,95,60));v[85]=2;v[37]=1<<16;assert(!faint_heartbeat(v,95,60));v[37]=0;v[88]=1<<16;assert(!faint_heartbeat(v,95,60));v[88]=0;v[85]=0;assert(faint_heartbeat(v,95,60));v[3]=8;v[40]=0x0806a76d;v[41]=0x001a000f;assert(faint_heartbeat(v,95,120));
+@@ -74,4 +74,4 @@
+  puts("PASS 9 heartbeat checks: exact intro only, identical-memory periodic B sample, no guest input");
+ }
+ int main(void){setup();transition_after=1;step(8,16,NAV);assert(ran==1&&nonzero==1&&held==0&&gate.phase==ENCOUNTER);step(8,16,NAV);assert(ran==1&&nonzero==1&&held==0);step(1,1,TALK);assert(ran==1&&nonzero==1&&held==0);step(3,0,WAIT);assert(ran==4&&nonzero==1&&held==0);setup();put32(0x03005b34,0x080c53d9);put8(0x03005b38,1);step(8,16,NAV);assert(ran==0&&nonzero==0&&held==0);setup();put8(0x030059f9,2);step(8,16,NAV);assert(ran==0&&nonzero==0&&held==0);setup();put8(0x03001f74,1);step(8,16,NAV);assert(ran==0&&nonzero==0&&held==0);setup();put32(0x030055c4,INIT_BATTLE);step(8,16,NAV);assert(ran==0&&nonzero==0&&held==0);setup_talk();dialogue_after=1;step(1,1,TALK);assert(ran==1&&nonzero==1&&held==0&&gate.talkstage==1);step(1,1,TALK);assert(ran==1&&nonzero==1&&held==0);put32(0x03001f7c,INTRO_WAIT);put32(0x03001f80,BUTTON_CURSOR);put8(0x020033b1,0);put8(0x03005b38,0);put32(0x0203dd4c,0);transition_after=2;step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0&&gate.phase==ENCOUNTER);step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0);
+- setup_talk();put8(FIELD_TEXT,0);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put32(0x03005b34+40,0x082521d5);put8(0x03005b38+40,1);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put32(0x0202002c,0x02020000);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put8(0x030055ec,1);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();step(1,1,TALK);assert(ran==1&&nonzero==1&&!held&&gate.talkpending==1);step(1,1,TALK);assert(ran==1&&nonzero==1&&!held);step(30,0,WAIT);assert(gate.phase==HOLD&&nonzero==1&&!held);setup_talk();dialogue_after=1;step(1,1,TALK);assert(ran==1&&gate.talkstage==1);put32(0x03001f7c,INTRO_WAIT);put32(0x03001f80,BUTTON_CURSOR);put8(0x020033b1,0);put8(0x03005b38,0);put32(0x0203dd4c,0);bytecode_after=2;transition_after=3;step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0&&gate.phase==FIELD_NAV&&gate.talkpending==2&&gate.talkbytecode==1);step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0);step(1,0,WAIT);assert(ran==3&&nonzero==2&&held==0&&gate.phase==ENCOUNTER&&gate.talkstage==2);manual_cases();replacement_cases();witness_cases();heartbeat_cases();faint_heartbeat_cases();puts("PASS 15 synthetic bridge-step integration scenarios; frame-boundary stop, release, neutral bytecode continuation; no emulator");return 0;}
++ setup_talk();put8(FIELD_TEXT,0);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put32(0x03005b34+40,0x0825247d);put8(0x03005b38+40,1);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put32(0x0202002c,0x02020000);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();put8(0x030055ec,1);step(1,1,TALK);assert(!ran&&!nonzero&&!held);setup_talk();step(1,1,TALK);assert(ran==1&&nonzero==1&&!held&&gate.talkpending==1);step(1,1,TALK);assert(ran==1&&nonzero==1&&!held);step(30,0,WAIT);assert(gate.phase==HOLD&&nonzero==1&&!held);setup_talk();dialogue_after=1;step(1,1,TALK);assert(ran==1&&gate.talkstage==1);put32(0x03001f7c,INTRO_WAIT);put32(0x03001f80,BUTTON_CURSOR);put8(0x020033b1,0);put8(0x03005b38,0);put32(0x0203dd4c,0);bytecode_after=2;transition_after=3;step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0&&gate.phase==FIELD_NAV&&gate.talkpending==2&&gate.talkbytecode==1);step(1,1,TALK);assert(ran==2&&nonzero==2&&held==0);step(1,0,WAIT);assert(ran==3&&nonzero==2&&held==0&&gate.phase==ENCOUNTER&&gate.talkstage==2);manual_cases();replacement_cases();witness_cases();heartbeat_cases();faint_heartbeat_cases();puts("PASS 15 synthetic bridge-step integration scenarios; frame-boundary stop, release, neutral bytecode continuation; no emulator");return 0;}
+--- a/host/test_completed_audit24.py
++++ b/host/test_completed_audit24.py
+@@ -9,7 +9,7 @@
+  global checks
+  assert ok;checks+=1
+ # Real authored linked Cybil roster; synthetic mock stats and outcomes, no native claim.
+-tr=0x084a8e08-0x08000000+(1164+343)*52;ptr=u32(R,tr+8)-0x08000000
++tr=0x084a90b0-0x08000000+(1164+343)*52;ptr=u32(R,tr+8)-0x08000000
+ species=[u16(R,ptr+40*i+20) for i in range(6)];ck(R[tr+43]==6 and R[tr+44]==0)
+ initial=[]
+ for i,s in enumerate(species):
+--- a/host/test_driver.py
++++ b/host/test_driver.py
+@@ -8,7 +8,7 @@
+ n=0
+ for gr in rows:
+  z=dict(zip(m.NAMES,[int(v,16 if k in m.HEX else 10) for k,v in zip(m.NAMES,gr.groups())]));
+- if z['script']!=0x083355d9 or z['phase']!=1:continue
++ if z['script']!=0x08335881 or z['phase']!=1:continue
+  t=next((t for t in reversed(ts) if t.end()<gr.start()),None)
+  if not t:continue
+  d=dict(zip(m.T_NAMES,[int(v,16 if k in m.T_HEX else 10) for k,v in zip(m.T_NAMES,t.groups())]));z['talk']=d
+--- a/host/test_full_audit.py
++++ b/host/test_full_audit.py
+@@ -39,12 +39,12 @@
+ for f in range(start+1,end+1):
+  i=f-start;combat=i<=2;stable=0 if combat else i-2;phase=2 if combat else 5 if f==end else 4
+  ls.append(f'T {f} stage 2 pending 0 age 0 box 0/0 draw 0/0 slide 0 choice 0 keys 00000000 disabled 0 auto 0 match 0 intro 00000000 active 0 valid 0 printer 00000000 char 00000000 state 0 prompt 00')
+- ls.append(f'G {f} phase {phase} cb {0x0808f8d1 if combat else 0x081d6569:08x} cb1 {0x0808d2b9 if combat else 0x081d3ad1:08x} saved 080c57a5 in {int(combat)} transition 0 lock {int(combat)} fade 0 valid 1 map 0,26 xy 46,23 obj 46,23 facing 2 counter 103 party 6 flags 0000000d outcome {int(not combat)} trainer 343 flag {int(not combat)} script 00000000 native 00000000 status {1 if combat else 2} mode 1 menu 00000000 savecb 00000000 cursor 0/0 action 0 yes 0 task 0 stable {stable} wild 1')
++ ls.append(f'G {f} phase {phase} cb {0x0808f8d1 if combat else 0x081d6811:08x} cb1 {0x0808d2b9 if combat else 0x081d3d79:08x} saved 080c57a5 in {int(combat)} transition 0 lock {int(combat)} fade 0 valid 1 map 0,26 xy 46,23 obj 46,23 facing 2 counter 103 party 6 flags 0000000d outcome {int(not combat)} trainer 343 flag {int(not combat)} script 00000000 native 00000000 status {1 if combat else 2} mode 1 menu 00000000 savecb 00000000 cursor 0/0 action 0 yes 0 task 0 stable {stable} wild 1')
+  ls.append(f'FK {f} 0 0 0 0 0')
+  if combat:
+   if i==2:pp[slot]-=1
+   ls.append(f'FCM {f} {receipt["battler"]} {receipt["native_slot"]} {pid} {ot} {owner["species"]} 185 {mhex} {bytes(pp).hex()}')
+-ls += [f'FP {end} {raw.hex()}',f'FULL_READY {end} {end-start}',f'F {end} map 0,26 savepos 46,23 obj 46,23 facing 2 party 6 counter 103 cb 081d6569 battle 0000000d flags 1 1 1 lab 6 rival 9']
++ls += [f'FP {end} {raw.hex()}',f'FULL_READY {end} {end-start}',f'F {end} map 0,26 savepos 46,23 obj 46,23 facing 2 party 6 counter 103 cb 081d6811 battle 0000000d flags 1 1 1 lab 6 rival 9']
+ text='\n'.join(ls)+'\n';c,p=continuation(text,receipt,owner['species']);ck(c['pp_debit_frame']==start+2 and c['end']==end and p==raw)
+ # Negative modeled data, no fake native log persisted.
+ for oldval,newval in [(f'FULL_BEGIN {start}',f'FULL_BEGIN {start-1}'),(f'FK {start+1} 0 0 0 0 0',f'FK {start+1} 0 0 0 0 1'),('choice 0 keys','choice 1 keys'),(pid,'00000000'),(f'FCM {start+2} ',f'FCM {start+3} '),('stable 30','stable 29'),('counter 103','counter 104'),('flag 1 script','flag 0 script'),('FULL_READY ','FULL_HOLD '),(f'FP {end} ',f'FP {end-1} '),('xy 46,23','xy 45,23'),('status 2 mode','status 1 mode'),('phase 5 cb','phase 4 cb'),('fade 0 valid','fade 1 valid')]:
+--- a/host/test_full_continue.c
++++ b/host/test_full_continue.c
+@@ -11,29 +11,29 @@
+  if(mode==4&&fc_steps==1)put8(0x030055f0,128);
+  if(mode==5&&fc_steps==1)put32(0x02001abc,0x02030004);
+  if(mode==6&&fc_steps==1){put32(0x03002e44,0x08062fd1);put8(0x02020010,21);put8(0x02020011,1);put32(0x02001d2c,1);put8(0x02001ecc+42,0);}
+- if(mode==7&&fc_steps==1){put32(0x03005b34,0x082521d5);put8(0x03005b38,1);}
++ if(mode==7&&fc_steps==1){put32(0x03005b34,0x0825247d);put8(0x03005b38,1);}
+  if(mode==9&&fc_steps==1){put32(0x03002e44,0x08062799);put32(0x02001d2c,1);}
+  if(mode==8)return; /* no progress */
+  if(mode==0&&fc_steps==2){put8(0x02001b3e,1);put8(0x030059f9,0);put32(0x030055c4,TRAINER_END);}
+- if(mode==0&&fc_steps==3){put32(0x030055c4,0x081d6b85);}
+- if(mode==0&&fc_steps==4){put32(0x030055c4,0x081d44b1);put8(0x02010000+0x1898+0x657/8,1u<<(0x657%8));}
++ if(mode==0&&fc_steps==3){put32(0x030055c4,0x081d6e2d);}
++ if(mode==0&&fc_steps==4){put32(0x030055c4,0x081d4759);put8(0x02010000+0x1898+0x657/8,1u<<(0x657%8));}
+  if(mode==0&&fc_steps==5){put32(0x030055c4,FIELD);put32(0x030055c0,FIELD1);put32(0x02003400,30u<<16|53);put8(0x03001f75,2);put8(0x03001f74,0);}
+ }
+ static void full_setup(void){
+  setup_battle();gate.phase=HOLD;put32(0x02001ab4,TRAINER);put8(0x02001ab8,4);put32(0x02001b58,0x03020100);put8(0x030001a6,1);put32(0x030055c8,TRAINER_END);put32(0x02010000,23u<<16|46);put32(0x02003400,30u<<16|53);put8(0x020023a2,0x57);put8(0x020023a3,1);put32(0x02001abc,0x02030000);put32(0x02001b5c,0);put32(0x02001b60,2u|(3u<<16));
+  for(unsigned i=0;i<6;i++){put32(0x020390f8+96*i,i+1);put32(0x020390fc+96*i,i+11);}
+  oc_b=2;oc_native=2;oc_pid=3;oc_ot=13;oc_species=3;oc_ready.resources=0x02020000;oc_ready_bs=0x02030000;put8(0x02001ecc+304,3);put8(0x02001ecc+304+42,50);put32(0x02001ecc+304+80,3);put32(0x02001ecc+304+136,13);put8(0x02020410,19);put8(0x02002440+60+11,4);frame=100;oc_resume_frame=100;
+- fc_started=fc_terminal=fc_watch_enabled=fc_watch_hit=false;fc_watch_kind=fc_steps=0;mode=0;runframe=full_tick;setenv("SG_PATCH58_FULL_TRAINER_AUTHORIZED","yes",1);
++ fc_started=fc_terminal=fc_watch_enabled=fc_watch_hit=false;fc_watch_kind=fc_steps=0;mode=0;runframe=full_tick;setenv("SG_PATCH59_FULL_TRAINER_AUTHORIZED","yes",1);
+ }
+ int main(void){
+  full_setup();trainer_continue();assert(fc_terminal&&fc_started&&ran==35&&fc_steps==35&&!nonzero&&gate.phase==HOLD);trainer_continue();assert(ran==35);
+  for(unsigned i=1;i<=9;i++){if(i==8)continue;full_setup();mode=i;trainer_continue();assert(fc_terminal&&ran==2&&!nonzero&&gate.phase==HOLD);trainer_continue();assert(ran==2);}
+- full_setup();unsetenv("SG_PATCH58_FULL_TRAINER_AUTHORIZED");trainer_continue();assert(!ran&&fc_terminal&&!nonzero);
++ full_setup();unsetenv("SG_PATCH59_FULL_TRAINER_AUTHORIZED");trainer_continue();assert(!ran&&fc_terminal&&!nonzero);
+  full_setup();oc_resume_frame=99;trainer_continue();assert(!ran&&fc_terminal&&!nonzero);
+  full_setup();oc_resume_frame=0;trainer_continue();assert(!ran&&fc_terminal&&!nonzero);
+  full_setup();mode=8;trainer_continue();assert(ran==60&&!fc_terminal&&gate.phase==HOLD&&!nonzero);fc_steps=11999;trainer_continue();assert(ran==61&&fc_terminal&&!nonzero);
+  for(unsigned i=0;i<3;i++){full_setup();FILE*f=tmpfile();assert(f);unsigned char ops[]={0x59,0x5a,0x66};assert(fwrite(ops+i,1,1,f)==1&&!fflush(f));fc_romfd=dup(fileno(f));assert(fc_romfd>=0);put32(0x02001b40,0x08000000);trainer_continue();assert(!ran&&fc_terminal&&!nonzero&&fc_romfd==-1);fclose(f);}
+- full_setup();fc_watch_enabled=true;uint32_t v[95]={0};v[0]=13;v[1]=0x02020000;v[3]=2;v[22]=0x0806a76d;v[23]=0x001a000f;v[85]=2;v[79]=0x082e8411;v[86]=0x02022000;v[87]=0x02022008;v[89]=2;v[92]=0x08096461;v[93]=0x02030000;
++ full_setup();fc_watch_enabled=true;uint32_t v[95]={0};v[0]=13;v[1]=0x02020000;v[3]=2;v[22]=0x0806a76d;v[23]=0x001a000f;v[85]=2;v[79]=0x082e86b9;v[86]=0x02022000;v[87]=0x02022008;v[89]=2;v[92]=0x08096461;v[93]=0x02030000;
+  frame=100;fc_watch(v,95);frame=1299;fc_watch(v,95);assert(!fc_watch_hit);frame=1300;fc_watch(v,95);assert(fc_watch_hit);
+  puts("PASS synthetic full continuation: stable 30-frame field, terminal one-use, 8 immediate refusals, missing authorization/fresh receipt, exact frame cap, 3 script-choice opcode refusals, per-frame faint watchdog");
+ }
+--- a/host/test_guard.c
++++ b/host/test_guard.c
+@@ -14,6 +14,6 @@
+  // Refuse unclassified, defeated, wrong trainer, unrelated scene, wrong return position.
+  for(unsigned i=0;i<5;i++){g=(Gate){0};s=route(42,23);observe(&g,&s);s=route(46,23);s.transition=1;observe(&g,&s);s.transition=0;s.in=1;s.cb=BATTLE_MAIN;s.flags=TRAINER;s.saved=TRAINER_END;s.trainer=CYBIL;if(i==0)s.flags=8;if(i==1)s.trainer=344;if(i==2)s.saved=WILD_END;if(i==3)s.flags=0;observe(&g,&s);if(i<4){CHECK(g.phase==HOLD);continue;}s.in=0;s.outcome=2;observe(&g,&s);CHECK(g.phase==HOLD);}
+  g=(Gate){0};s=route(42,23);observe(&g,&s);s.cb=0;observe(&g,&s);CHECK(g.phase==HOLD);CHECK(!permit(&g,&s,NAV,16));
+- g=(Gate){0};s=(Sample){.cb=0x0819f715};CHECK(permit(&g,&s,BOOT_KEY,8));CHECK(!permit(&g,&s,BOOT_KEY,1));g.boot=1;CHECK(!permit(&g,&s,BOOT_KEY,8));s=route(42,23);s.cb=0x0827c679;CHECK(permit(&g,&s,BOOT_KEY,8));g.boot=2;CHECK(permit(&g,&s,BOOT_KEY,1));g.boot=3;s.cb=0x081bce01;CHECK(permit(&g,&s,BOOT_KEY,1));g.boot=4;CHECK(!permit(&g,&s,BOOT_KEY,1));
++ g=(Gate){0};s=(Sample){.cb=0x0819f9bd};CHECK(permit(&g,&s,BOOT_KEY,8));CHECK(!permit(&g,&s,BOOT_KEY,1));g.boot=1;CHECK(!permit(&g,&s,BOOT_KEY,8));s=route(42,23);s.cb=0x0827c921;CHECK(permit(&g,&s,BOOT_KEY,8));g.boot=2;CHECK(permit(&g,&s,BOOT_KEY,1));g.boot=3;s.cb=0x081bd0a9;CHECK(permit(&g,&s,BOOT_KEY,1));g.boot=4;CHECK(!permit(&g,&s,BOOT_KEY,1));
+  printf("PASS %u actual C guard assertions (4092 combat key denials included)\n",checks);return 0;
+ }
+--- a/host/test_mixed.c
++++ b/host/test_mixed.c
+@@ -1,5 +1,5 @@
+ #define main prior_test_main
+ #include "test_bridge.c"
+ #undef main
+-static const uint32_t recorded[95]={0x0000000du,0x0201bfc4u,0x00000007u,0x00000008u,0x03020100u,0x00040000u,0x00050002u,0x00000000u,0x00000000u,0x00000303u,0x00f80145u,0x00000193u,0x00000000u,0x08061cc5u,0x00002902u,0x01000a20u,0x009d0145u,0x010d005cu,0x0a0a0e0au,0x00007d14u,0x00a8ee3au,0x00000164u,0x08060db1u,0x58002b02u,0x00010a20u,0x00f8005au,0x00c800dau,0x1409050au,0x0058000au,0x00ea003bu,0x00000154u,0x08061cc5u,0x0120000fu,0x01000a20u,0x01300193u,0x0163016eu,0x0f0a0d0au,0x00ae0005u,0x00b9ff3au,0x000001d4u,0x0806a76du,0x001a000fu,0x00000a20u,0x02d8004cu,0x0059003fu,0x0509080au,0x0000000au,0x00cd003bu,0x0000015au,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x082e8411u,0x00000000u,0x01000000u,0x0201bfc4u,0x04000006u,0x00050502u,0x00000003u,0x020221b8u,0x0200218au,0xc100a055u,0x00000002u,0x00000000u,0x00000000u,0x0809728du,0x0201b3c0u,0x00000013u};
++static const uint32_t recorded[95]={0x0000000du,0x0201bfc4u,0x00000007u,0x00000008u,0x03020100u,0x00040000u,0x00050002u,0x00000000u,0x00000000u,0x00000303u,0x00f80145u,0x00000193u,0x00000000u,0x08061cc5u,0x00002902u,0x01000a20u,0x009d0145u,0x010d005cu,0x0a0a0e0au,0x00007d14u,0x00a8ee3au,0x00000164u,0x08060db1u,0x58002b02u,0x00010a20u,0x00f8005au,0x00c800dau,0x1409050au,0x0058000au,0x00ea003bu,0x00000154u,0x08061cc5u,0x0120000fu,0x01000a20u,0x01300193u,0x0163016eu,0x0f0a0d0au,0x00ae0005u,0x00b9ff3au,0x000001d4u,0x0806a76du,0x001a000fu,0x00000a20u,0x02d8004cu,0x0059003fu,0x0509080au,0x0000000au,0x00cd003bu,0x0000015au,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x082e86b9u,0x00000000u,0x01000000u,0x0201bfc4u,0x04000006u,0x00050502u,0x00000003u,0x020221b8u,0x0200218au,0xc100a055u,0x00000002u,0x00000000u,0x00000000u,0x0809728du,0x0201b3c0u,0x00000013u};
+ int main(void){setup();uint32_t v[95];memcpy(v,recorded,sizeof v);put8(0x02001b00+23,3);unsigned char saved[sizeof ew];memcpy(saved,ew,sizeof ew);assert(mw_scope(v,95));frame=1;mixed_tick(v,95);assert(residual_mixed.active&&!residual_mixed.hit&&residual_mixed.detail==3&&!memcmp(saved,ew,sizeof ew));for(frame=2;frame<=1200;frame++){mixed_tick(v,95);assert(!residual_mixed.hit);}frame=1201;put8(0x02001b00+23,1);mixed_tick(v,95);assert(!residual_mixed.hit&&residual_mixed.start==1201&&residual_mixed.detail==1);for(frame=1202;frame<=2400;frame++){mixed_tick(v,95);assert(!residual_mixed.hit);}frame=2401;mixed_tick(v,95);assert(residual_mixed.hit&&!ran&&!nonzero);frame++;mixed_tick(NULL,0);assert(residual_mixed.hit);puts("PASS MF read-only scripting detail, five keys, reset, 1200-frame threshold, sticky HOLD; no guest writes or inputs");return 0;}
+--- /dev/null
++++ b/host/test_mixed_action59.py
+@@ -0,0 +1,40 @@
++from pathlib import Path
++import sys,copy,json,tempfile
++from mixed_action_watch import *
++from tactical_audit32 import decode
++log=Path(sys.argv[1]);v=s=None
++for line in log.open():
++ if line.startswith('B 2262 '):v=[int(x,16) for x in line.split()[2:]]
++ if line.startswith('X32 2262 '):s=decode(line);break
++assert v and s
++assert v[79]==0x082e8411 and v[92]==0x08096461 and v[31]==0x0806a76d
++v[79]=FAINT_CURSOR;v[92]=RUN_ACTIONS;v[31]=WAIT_STRING;s['cb'][2]=WAIT_STRING
++checks=0
++def ck(x):
++ global checks
++ checks+=1;assert x,checks
++ck(identity(v,s) is not None)
++for i,x in [(0,0),(1,0),(2,1),(3,12),(4,0),(5,1),(6,0),(7,5),(8,1),(9,0),(19,1<<16),(28,1<<16),(37,0),(46,0),(79,FAINT_CURSOR+1),(82,0),(83,1),(84,1),(85,0),(86,0),(87,0),(89,1),(88,1<<16),(92,0),(93,0),(31,WAIT_STRING+2),(32,0x0019000f)]:
++ z=v.copy();z[i]=x;ck(identity(z,s) is None)
++for k,x in [('res',0),('turn',1),('attacker',0),('target',3),('current',94),('exec',8),('absent',0),('keys',(1,0,0,0,0)),('outcome',1),('controllers',(3,3,1,3)),('party',(0,0,0,1))]:
++ z=copy.deepcopy(s);z[k]=x;ck(identity(v,z) is None)
++for i,x in [(0,0),(4,1),(6,3),(10,1),(14,0),(17,3),(18,14),(19,14)]:
++ z=copy.deepcopy(s);n=bytearray(z['notice']);n[i]=x;z['notice']=bytes(n);ck(identity(v,z) is None)
++w=MixedActionWatch();ck(not w.observe(2262,v,s));ck(not w.observe(2262+LIMIT-1,v,s));ck(w.observe(2262+LIMIT,v,s));z=v.copy();z[79]+=1;ck(not w.observe(4000,z,s));ck(w.start is None)
++# replay the recorded trace with only B/X32 runtime pointers relocated; historical old ROM is unchanged
++old_map={0x082e8411:FAINT_CURSOR,0x08096461:RUN_ACTIONS,0x0806a76d:WAIT_STRING}
++with tempfile.TemporaryDirectory() as d:
++ dst=Path(d)/'replay.log'
++ with dst.open('w') as out:
++  for line in log.open():
++   if line.startswith(('B ','X32 ','BEND ')):
++    # only known exact code pointers, not arbitrary hex replacements in blobs
++    q=line.split()
++    if q[0]=='B':q[2:]=[f'{old_map.get(int(x,16),int(x,16)):08x}' for x in q[2:]]
++    elif q[0]=='X32':
++     count=int(q[4]);
++     for i in range(count):
++      j=30+3*i;q[j]=f'{old_map.get(int(q[j],16),int(q[j],16)):08x}'
++    out.write(' '.join(q)+'\n')
++ w=MixedActionWatch();ck(w.check_log(dst,0));ck(w.frame<13373);print('Historical replay would HOLD at frame',w.frame,'start',w.start)
++print('PASS',checks,'mixed-action watchdog checks; read-only trace replay, not native execution')
+--- a/host/test_owner_choice_plan.py
++++ b/host/test_owner_choice_plan.py
+@@ -2,15 +2,15 @@
+ from copy import deepcopy
+ # All menu/return data below are synthetic; actual F5219 is request only.
+ request={'result':'FAINT_TO_NATIVE_REPLACEMENT_REQUEST_PASS','case':1,'callback':'0x8062fd1','combat_keys':0,'battler':2,'replacement_request_frame':5219}
+-log='RP 5260 result 2 cb 0826a87d controller 08062f31 resources 0201bfc4 battler 2 exec 4 fade 0 cursor 0 prev 6 indices 0,1 order 013254 keys 00000000 style 0 menu 1/1/1 exit 08061f25 task 08270da5 internal 02018000 input 1 party 00000001:00000011:356:57:0,00000002:00000012:130:0:0,00000004:00000014:1291:174:1,00000003:00000013:468:185:1,00000006:00000016:297:180:1,00000005:00000015:823:170:1\nMENU_PROBE_READY 5260 neutral only; no selection\n'
++log='RP 5260 result 2 cb 0826ab25 controller 08062f31 resources 0201bfc4 battler 2 exec 4 fade 0 cursor 0 prev 6 indices 0,1 order 013254 keys 00000000 style 0 menu 1/1/1 exit 08061f25 task 0827104d internal 02018000 input 1 party 00000001:00000011:356:57:0,00000002:00000012:130:0:0,00000004:00000014:1291:174:1,00000003:00000013:468:185:1,00000006:00000016:297:180:1,00000005:00000015:823:170:1\nMENU_PROBE_READY 5260 neutral only; no selection\n'
+ # Expand the fixture into a contiguous modeled menu transition. No actual menu data.
+ last=log.splitlines()[0];party=last.split(' party ')[1].split(',');order=[0,1,3,2,5,4];field=[None]*6
+ for j,entry in enumerate(party):field[order[j]]=entry[:-1]+'0'
+ rows=[]
+ for f in range(5219,5261):
+- cb='0808f8d1' if f==5219 else ('08272855' if f<5260 else '0826a87d');ctl='08062fd1' if f==5219 else '08062f31'
++ cb='0808f8d1' if f==5219 else ('08272afd' if f<5260 else '0826ab25');ctl='08062fd1' if f==5219 else '08062f31'
+  if f==5260:rows.append(last)
+- else:rows.append(last.replace('5260 result 2 cb 0826a87d controller 08062f31',f'{f} result 1 cb {cb} controller {ctl}').replace('fade 0','fade 1').split(' party ')[0]+' party '+','.join(field if f==5219 else [e[:-1]+'0' for e in party]))
++ else:rows.append(last.replace('5260 result 2 cb 0826ab25 controller 08062f31',f'{f} result 1 cb {cb} controller {ctl}').replace('fade 0','fade 1').split(' party ')[0]+' party '+','.join(field if f==5219 else [e[:-1]+'0' for e in party]))
+  if f!=5219:
+   rows.append(f'G {f} phase 8 cb {cb} cb1 00000000 saved 080c57a5 in 1 transition 0 lock 0 fade 0 valid 1 map 0,26 xy 46,23 obj 46,23 facing 2 counter 103 party 6 flags 0000000d outcome 0 trainer 343 flag 0 script 00000000 native 00000000 status 2 mode 0 menu 00000000 savecb 00000000 cursor 0/0 action 0 yes 0 task 0 stable 0 wild 0')
+   rows.append(f'T {f} stage 2 pending 0 age 0 box 0/0 draw 0/0 slide 0 choice 0 keys 00000000 disabled 0 auto 0 match 0 intro 00000000 active 0 valid 0 printer 00000000 char 00000000 state 0 prompt 00')
+@@ -20,7 +20,7 @@
+  try:plan(l,q,i,k)
+  except ValueError:n+=1
+  else:raise AssertionError('unexpected plan')
+-r=dict(owner_identity=p['identity'],owner_displayed_slot=2,menu_action_id=13,selection_task=0x082739e1,owner_confirm_frame=5265,key_release_frame=5266,released_keys=0,subsequent_combat_keys=0,resources=p['resources'],battler=2,return_command=33,return_slot=3,return_order=p['expected_return_order'],return_frame=5300,pending_cleared=True,completion_frame=5301,active_slot=3,active_identity=p['identity'],active_species=p['species'],active_hp=100,battle_callback=0x0808f8d1,replacement_frame=5320,fresh_auto_receipt=True,legal_command19=True,auto_frame=5350)
++r=dict(owner_identity=p['identity'],owner_displayed_slot=2,menu_action_id=13,selection_task=0x08273c89,owner_confirm_frame=5265,key_release_frame=5266,released_keys=0,subsequent_combat_keys=0,resources=p['resources'],battler=2,return_command=33,return_slot=3,return_order=p['expected_return_order'],return_frame=5300,pending_cleared=True,completion_frame=5301,active_slot=3,active_identity=p['identity'],active_species=p['species'],active_hp=100,battle_callback=0x0808f8d1,replacement_frame=5320,fresh_auto_receipt=True,legal_command19=True,auto_frame=5350)
+ assert completion_contract(p,r)=='OFFLINE_CONTRACT_MATCH_ONLY';n+=1
+ for k in r:
+  x=deepcopy(r);x[k]=None
+--- a/host/test_owner_select.c
++++ b/host/test_owner_select.c
+@@ -36,9 +36,9 @@
+ }
+ static void owner_setup(void){
+  probe_setup();put32(0x02001abc,0x02030000);probe_mode=0;oc_used=false;oc_ready_frame=0;setenv("SG_PATCH26_MENU_PROBE_AUTHORIZED","yes",1);observe_replacement();assert(ran==3&&oc_ready_frame==5222);
+- runframe=owner_tick;post=a_count=moves_count=owner_mode=lag=prevkey=0;unsetenv("SG_PATCH58_OWNER_CHOICE_AUTHORIZED");unsetenv("SG_PATCH58_OWNER_CHOICE");
++ runframe=owner_tick;post=a_count=moves_count=owner_mode=lag=prevkey=0;unsetenv("SG_PATCH59_OWNER_CHOICE_AUTHORIZED");unsetenv("SG_PATCH59_OWNER_CHOICE");
+ }
+-static void grant(const char*choice){setenv("SG_PATCH58_OWNER_CHOICE_AUTHORIZED","yes",1);setenv("SG_PATCH58_OWNER_CHOICE",choice,1);}
++static void grant(const char*choice){setenv("SG_PATCH59_OWNER_CHOICE_AUTHORIZED","yes",1);setenv("SG_PATCH59_OWNER_CHOICE",choice,1);}
+ int main(void){
+  owner_setup();owner_select("owner-select 2 00000003 0000000d 3\n");assert(ran==3&&!nonzero);grant("2 00000003 0000000d 3");owner_select("owner-select 2 00000003 0000000d 3\n");assert(ran==3&&!nonzero);
+  owner_setup();grant("2 00000003 0000000d 3");owner_select("owner-select 3 00000004 0000000e 4\n");assert(ran==3&&!nonzero);
+--- a/host/test_residual_exp.c
++++ b/host/test_residual_exp.c
+@@ -2,7 +2,7 @@
+ #include "test_bridge.c"
+ #undef main
+ /* Actual B snapshot + synthetic unrecorded native detail only; no game. */
+-static const uint32_t recorded[95]={0xdu,0x201bfc4u,0x6u,0x1u,0x3020100u,0x40000u,0x50002u,0x0u,0x0u,0x300u,0xda0145u,0x590193u,0x0u,0x806a76du,0x9000fu,0x1000a00u,0x9d0145u,0x10d005cu,0xa0a0e0au,0x347d14u,0xa8ee3au,0x164u,0x8060db1u,0x2902u,0x2020a20u,0xf8005au,0xc800dau,0x1409050au,0xau,0xea003bu,0x154u,0x8061cc5u,0x20041a2fu,0x1000a00u,0x1300193u,0x163016eu,0xf0a0c0au,0x7e0005u,0xb9ff3au,0x1d4u,0x8060db1u,0x126000fu,0x1030a20u,0x2d8004cu,0x59003fu,0x5080a0au,0x9u,0xcd003bu,0x15au,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x82e8442u,0x0u,0x800u,0x201bfc4u,0x4000005u,0x50502u,0x3u,0x20221b8u,0x2002195u,0xc1008000u,0x2u,0x0u,0x0u,0x809728du,0x201b3c0u,0x13u};
++static const uint32_t recorded[95]={0xdu,0x201bfc4u,0x6u,0x1u,0x3020100u,0x40000u,0x50002u,0x0u,0x0u,0x300u,0xda0145u,0x590193u,0x0u,0x806a76du,0x9000fu,0x1000a00u,0x9d0145u,0x10d005cu,0xa0a0e0au,0x347d14u,0xa8ee3au,0x164u,0x8060db1u,0x2902u,0x2020a20u,0xf8005au,0xc800dau,0x1409050au,0xau,0xea003bu,0x154u,0x8061cc5u,0x20041a2fu,0x1000a00u,0x1300193u,0x163016eu,0xf0a0c0au,0x7e0005u,0xb9ff3au,0x1d4u,0x8060db1u,0x126000fu,0x1030a20u,0x2d8004cu,0x59003fu,0x5080a0au,0x9u,0xcd003bu,0x15au,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x82e86eau,0x0u,0x800u,0x201bfc4u,0x4000005u,0x50502u,0x3u,0x20221b8u,0x2002195u,0xc1008000u,0x2u,0x0u,0x0u,0x809728du,0x201b3c0u,0x13u};
+ int main(void){
+  setup();uint32_t v[95];memcpy(v,recorded,sizeof v);
+  const uint32_t bs=v[93],res=v[1];
+--- a/host/test_team_exp.c
++++ b/host/test_team_exp.c
+@@ -1,7 +1,7 @@
+ #define main prior_test_main
+ #include "test_bridge.c"
+ #undef main
+-static const uint32_t recorded[95]={0x0000000du,0x0201bfc4u,0x00000006u,0x00000001u,0x03020100u,0x00040000u,0x00050002u,0x00000000u,0x00000000u,0x00000300u,0x00f80145u,0x00000193u,0x00000000u,0x0806a76du,0x0276000fu,0x01000a00u,0x009d0145u,0x010d005cu,0x0a0a0e0au,0x00307d14u,0x00a8ed3au,0x00000164u,0x08060db1u,0x5d002b02u,0x00010a20u,0x00f8005au,0x00c800dau,0x1409050au,0x005d720au,0x00ea003bu,0x00000154u,0x08061cc5u,0x00000218u,0x01000a00u,0x01300193u,0x0163016eu,0x0f0a0d0au,0x00a30005u,0x00b9ff3au,0x000001d4u,0x08060db1u,0x0126000fu,0x00010a20u,0x02d8004cu,0x0059003fu,0x04080a0au,0x0000000au,0x00cd003bu,0x0000015au,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x082e8442u,0x00000000u,0x00000000u,0x0201bfc4u,0x04000005u,0x00050502u,0x00000003u,0x020221b8u,0x020021afu,0xc100a057u,0x00000002u,0x00000000u,0x00000000u,0x0809728du,0x0201b3c0u,0x00000013u};
++static const uint32_t recorded[95]={0x0000000du,0x0201bfc4u,0x00000006u,0x00000001u,0x03020100u,0x00040000u,0x00050002u,0x00000000u,0x00000000u,0x00000300u,0x00f80145u,0x00000193u,0x00000000u,0x0806a76du,0x0276000fu,0x01000a00u,0x009d0145u,0x010d005cu,0x0a0a0e0au,0x00307d14u,0x00a8ed3au,0x00000164u,0x08060db1u,0x5d002b02u,0x00010a20u,0x00f8005au,0x00c800dau,0x1409050au,0x005d720au,0x00ea003bu,0x00000154u,0x08061cc5u,0x00000218u,0x01000a00u,0x01300193u,0x0163016eu,0x0f0a0d0au,0x00a30005u,0x00b9ff3au,0x000001d4u,0x08060db1u,0x0126000fu,0x00010a20u,0x02d8004cu,0x0059003fu,0x04080a0au,0x0000000au,0x00cd003bu,0x0000015au,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x082e86eau,0x00000000u,0x00000000u,0x0201bfc4u,0x04000005u,0x00050502u,0x00000003u,0x020221b8u,0x020021afu,0xc100a057u,0x00000002u,0x00000000u,0x00000000u,0x0809728du,0x0201b3c0u,0x00000013u};
+ int main(void){
+  setup();uint32_t v[95];memcpy(v,recorded,sizeof v);
+  const uint32_t bs=v[93],res=v[1];
+--- a/host/trainer_continue.h
++++ b/host/trainer_continue.h
+@@ -10,7 +10,7 @@
+ static uint32_t fc_res,fc_bs;
+ static int fc_romfd=-1;
+ static unsigned char fc_ids[6][8];
+-static bool fc_authorized(void){const char*a=getenv("SG_PATCH58_FULL_TRAINER_AUTHORIZED");return a&&!strcmp(a,"yes");}
++static bool fc_authorized(void){const char*a=getenv("SG_PATCH59_FULL_TRAINER_AUTHORIZED");return a&&!strcmp(a,"yes");}
+ static bool fc_keys_clear(void){for(unsigned i=0;i<5;i++)if(r16(0x030055e8+2*i))return false;return true;}
+ /* Additional exact linked player choice callbacks beyond the original
+  * faint-to-menu gate: bag, yes/no, and any owned party-menu request. */
+@@ -38,7 +38,7 @@
+   if(g->phase!=ENCOUNTER||s->cb!=BATTLE_MAIN||s->saved!=TRAINER_END||s->flags!=TRAINER||s->trainerflag||s->outcome>1)return false;
+   if(!s->outcome&&(r32(0x02001c6c)!=fc_res||r32(0x02001abc)!=fc_bs||!guest(fc_res,0x1110)||r8(0x02001ab8)!=4||r32(0x02001b58)!=0x03020100u||(r32(0x030001a4)&0xff00ffu)!=0x00010001u))return false;
+  }else if(g->phase!=ENCOUNTER&&g->phase!=TRAINER_RETURN&&g->phase!=SAVE_READY)return false;
+- else if(s->outcome!=1||(s->cb!=TRAINER_END&&s->cb!=0x081d6b85u&&s->cb!=0x081d44b1u&&s->cb!=FIELD&&s->cb!=BATTLE_MAIN))return false;
++ else if(s->outcome!=1||(s->cb!=TRAINER_END&&s->cb!=0x081d6e2du&&s->cb!=0x081d4759u&&s->cb!=FIELD&&s->cb!=BATTLE_MAIN))return false;
+  const unsigned char*p=guest(0x020390f8,576);if(!p)return false;
+  for(unsigned i=0;i<6;i++)if(memcmp(p+96*i,fc_ids[i],8))return false;
+  return true;
+--- a/host/verify_symbols.py
++++ b/host/verify_symbols.py
+@@ -1,7 +1,7 @@
+ import re,sys,hashlib
+ from pathlib import Path
+ p=Path(sys.argv[1]); expected={
+-'CB2_Overworld':0x081d6568,'CB1_Overworld':0x081d3ad0,'CB2_InitBattle':0x080922bc,'BattleMainCB2':0x0808f8d0,'CB2_EndWildBattle':0x080c5550,'CB2_EndTrainerBattle':0x080c57a4,'WaitForAorBPress':0x0824c89c,'EventScript_ShowTrainerIntroMsg':0x083355d5,'EventScript_DoTrainerBattle':0x083355ed,'HandleStartMenuInput':0x082656d8,'SaveCallback':0x082652c4,'SaveConfirmInputCallback':0x0826551c,'SaveReturnSuccessCallback':0x08265430,'CB2_InitCopyrightScreenAfterBootup':0x0819f714,'MainCB2':0x0827c678,'CB2_MainMenu':0x081bce00,'gMain':0x030055c0,'gSaveBlock1Ptr':0x030040c4,'gPlayerAvatar':0x020033c4,'gObjectEvents':0x020033f0,'gPlayerPartyCount':0x02038eb1,'gSaveCounter':0x03005af4,'gBattleTypeFlags':0x02001ab4,'gBattleOutcome':0x02001b3e,'gTrainerBattleParameter':0x020023a0,'sLockFieldControls':0x03001f74,'sGlobalScriptContextStatus':0x03001f75,'sGlobalScriptContext':0x03001f78,'gPaletteFade':0x020385ac,'gMenuCallback':0x03005b30,'sSaveDialogCallback':0x0203d558,'sStartMenuCursorPos':0x0203d572,'sNumStartMenuActions':0x0203d55c,'sCurrentStartMenuActions':0x0203d560,'sMenu':0x020383d0,'gTasks':0x03005b34,'Task_BattleStart':0x080c53d8,'Task_BattleStart_Debug':0x080c5440,'Task_ShowStartMenu':0x082648fc,'Route44_EventScript_Cybil':0x083a04fe,'DoBattleIntro':0x080904ec,'IsFieldMessageBoxHidden':0x0816c9d4,'Task_DrawFieldMessage':0x0816c5a0,'sFieldMessageBoxMode':0x020033b1,'sFieldMessageBoxVisible':0x020033b2,'sFirstTextPrinter':0x0203dd4c,'gStringVar4':0x0203d584,'gDisableTextPrinters':0x0203dd54,'gTextFlags':0x0203dd50,'Route44_Text_CooltrainerfCybilSeen':0x083a0996,'Task_HandleYesNoInput':0x082521d4,'Task_HandleMultichoiceInput':0x0825234c,'Task_HandleMultichoiceGridInput':0x08252288,'Task_HandleScrollingMultichoiceInput':0x08251e98,'Task_ShowScrollableMultichoice':0x08173944,'AddTextPrinterForMessage':0x081c1ac4,'IsTextPrinterActiveOnWindow':0x08277ebc,'TextPrinterWaitWithDownArrow':0x08279228}
++'CB2_Overworld':0x081d6810,'CB1_Overworld':0x081d3d78,'CB2_InitBattle':0x080922bc,'BattleMainCB2':0x0808f8d0,'CB2_EndWildBattle':0x080c5550,'CB2_EndTrainerBattle':0x080c57a4,'WaitForAorBPress':0x0824cb44,'EventScript_ShowTrainerIntroMsg':0x0833587d,'EventScript_DoTrainerBattle':0x08335895,'HandleStartMenuInput':0x08265980,'SaveCallback':0x0826556c,'SaveConfirmInputCallback':0x082657c4,'SaveReturnSuccessCallback':0x082656d8,'CB2_InitCopyrightScreenAfterBootup':0x0819f9bc,'MainCB2':0x0827c920,'CB2_MainMenu':0x081bd0a8,'gMain':0x030055c0,'gSaveBlock1Ptr':0x030040c4,'gPlayerAvatar':0x020033c4,'gObjectEvents':0x020033f0,'gPlayerPartyCount':0x02038eb1,'gSaveCounter':0x03005af4,'gBattleTypeFlags':0x02001ab4,'gBattleOutcome':0x02001b3e,'gTrainerBattleParameter':0x020023a0,'sLockFieldControls':0x03001f74,'sGlobalScriptContextStatus':0x03001f75,'sGlobalScriptContext':0x03001f78,'gPaletteFade':0x020385ac,'gMenuCallback':0x03005b30,'sSaveDialogCallback':0x0203d558,'sStartMenuCursorPos':0x0203d572,'sNumStartMenuActions':0x0203d55c,'sCurrentStartMenuActions':0x0203d560,'sMenu':0x020383d0,'gTasks':0x03005b34,'Task_BattleStart':0x080c53d8,'Task_BattleStart_Debug':0x080c5440,'Task_ShowStartMenu':0x08264ba4,'Route44_EventScript_Cybil':0x083a07a6,'DoBattleIntro':0x080904ec,'IsFieldMessageBoxHidden':0x0816cc7c,'Task_DrawFieldMessage':0x0816c848,'sFieldMessageBoxMode':0x020033b1,'sFieldMessageBoxVisible':0x020033b2,'sFirstTextPrinter':0x0203dd4c,'gStringVar4':0x0203d584,'gDisableTextPrinters':0x0203dd54,'gTextFlags':0x0203dd50,'Route44_Text_CooltrainerfCybilSeen':0x083a0c3e,'Task_HandleYesNoInput':0x0825247c,'Task_HandleMultichoiceInput':0x082525f4,'Task_HandleMultichoiceGridInput':0x08252530,'Task_HandleScrollingMultichoiceInput':0x08252140,'Task_ShowScrollableMultichoice':0x08173bec,'AddTextPrinterForMessage':0x081c1d6c,'IsTextPrinterActiveOnWindow':0x08278164,'TextPrinterWaitWithDownArrow':0x082794d0}
+ found={n:set() for n in expected}
+ for line in p.read_text().splitlines():
+  a=line.split()
+--- a/host/verify_text.py
++++ b/host/verify_text.py
+@@ -2,10 +2,10 @@
+ import sys,re,hashlib
+ p=Path(__file__).parent
+ raw=Path(sys.argv[1]).read_bytes(); base=0x08000000
+-msg=raw[0x083a0996-base:0x083a0996-base+67]; script=raw[0x083355d5-base:0x083355ed-base]
++msg=raw[0x083a0c3e-base:0x083a0c3e-base+67]; script=raw[0x0833587d-base:0x08335895-base]
+ s=(p/'bridge.c').read_text();encoded=bytes(int(x,16) for x in re.search(r'cybil_text\[\]=\{([^}]+)\}',s)[1].split(','))
+ assert msg==encoded and len(msg)==67 and msg[16]==0xfb and msg[-1]==0xff
+ assert msg.count(b'\xfb')==1 and b'\xfa' not in msg
+ assert script[:6]==bytes.fromhex('253f00666d25')
+-print('PASS exact 67-byte Cybil encoded text and sole prompt offset 16; script waitmessage/waitbuttonpress bytes at offsets 3/4; cursor increments at 083355d9/083355da')
++print('PASS exact 67-byte Cybil encoded text and sole prompt offset 16; script waitmessage/waitbuttonpress bytes at offsets 3/4; cursor increments at 08335881/08335882')
+ print('text SHA256',hashlib.sha256(msg).hexdigest(),'script',script.hex())
