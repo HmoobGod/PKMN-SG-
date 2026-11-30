@@ -1,0 +1,93 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4870,7 +4870,8 @@
+         || gLastMoves[actor] == MOVE_HEAL_PULSE || gLastMoves[actor] == MOVE_FLORAL_HEALING
+         || !SGTacticalTeamFollowup(actor, foe) || !SGTacticalSupportReady(actor, move)
+         || !SGTacticalAllyHealSafe(actor, partner)) return 0;
+-    if (plan && (plan->move == MOVE_PROTECT || plan->move == MOVE_HEAL_PULSE || plan->move == MOVE_FLORAL_HEALING)) return 0;
++    if (plan && (plan->move == MOVE_PROTECT || plan->move == MOVE_HEAL_PULSE || plan->move == MOVE_FLORAL_HEALING
++        || plan->move == MOVE_LIFE_DEW)) return 0;
+     u32 hp = gBattleMons[partner].hp, maxHP = gBattleMons[partner].maxHP;
+     if (!hp || hp >= maxHP) return 0;
+     enum Type types[3];
+@@ -4901,6 +4902,71 @@
+     return 0;
+ }
+ 
++/* Native Life Dew heals each living recipient independently, quarter HP.
++ * Require current HP room, survival until the caster acts and enough room
++ * after the heal to withstand modeled late pressure. Never add two HP
++ * pools together to claim that either individual survives. */
++static u32 SGTacticalDewRescue(enum BattlerId actor, enum BattlerId victim)
++{
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp >= maxHP || maxHP < 4) return 0;
++    enum Type types[3];
++    GetBattlerTypes(victim, FALSE, types);
++    u32 incoming = SGTacticalPressure(victim, types);
++    if (!incoming || incoming >= 65535
++        || SGTacticalEarlyPressureFor(actor, victim, MOVE_LIFE_DEW, types) >= hp) return 0;
++    u32 late = SGTacticalAllyLatePressure(actor, victim, MOVE_LIFE_DEW, types);
++    u32 healed = hp + maxHP / 4;
++    if (incoming >= hp && incoming < healed && late < maxHP) return 2;
++    u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++    if (incoming < hp && incoming >= due && pending >= due)
++    {
++        u32 extra = (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) ? maxHP / 16 + 1 : 0;
++        u32 two = 2 * (incoming - due) + pending + extra;
++        u32 afterCap = late + (incoming - due) + (pending - due) + extra;
++        if (two >= hp && two < healed && afterCap < maxHP) return 1;
++    }
++    return 0;
++}
++
++static u32 SGTacticalLifeDew(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                              const struct SGTacticalPlan *plan, u8 *target)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (move != MOVE_LIFE_DEW || GetMoveEffect(move) != EFFECT_LIFE_DEW
++        || GetMoveTarget(move) != TARGET_USER || GetBattlerMoveTargetType(actor, move) != TARGET_USER
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsOnPlayerSide(actor) || !IsOnPlayerSide(partner) || !IsBattlerAlive(actor) || !IsBattlerAlive(partner)
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(partner) != GIMMICK_NONE
++        || gBattleMons[actor].volatiles.healBlock || gBattleMons[partner].volatiles.healBlock
++        || gLastMoves[actor] == MOVE_LIFE_DEW || gLastMoves[actor] == MOVE_HEAL_PULSE
++        || gLastMoves[actor] == MOVE_FLORAL_HEALING || SGTacticalSelfHeal(gLastMoves[actor])
++        || !SGTacticalTeamFollowup(actor, foe) || !SGTacticalSupportReady(actor, move)
++        || !SGTacticalAllyHealSafe(actor, partner)) return 0;
++    if (plan && (plan->move == MOVE_PROTECT || plan->move == MOVE_LIFE_DEW
++        || plan->move == MOVE_HEAL_PULSE || plan->move == MOVE_FLORAL_HEALING
++        || SGTacticalSelfHeal(plan->move))) return 0;
++    /* Native Snatch may take the move before its healing script runs. */
++    for (enum BattlerId i = 0; i < 4; i++)
++    {
++        if (i == actor || !IsBattlerAlive(i)) continue;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            enum Move m = gBattleMons[i].moves[j];
++            if (SGTacticalEnemyMoveAvailable(i, j) && GetMoveEffect(m) == EFFECT_SNATCH) return 0;
++        }
++    }
++    u32 self = SGTacticalDewRescue(actor, actor), ally = SGTacticalDewRescue(actor, partner);
++    if (!self && !ally) return 0;
++    /* Do not pay for a recipient who cannot survive to receive the move.
++     * Prefer the stronger Heal Pulse for ally-only rescue; prefer Dew if
++     * the caster also needs immediate rescue or both benefit preventively. */
++    *target = actor;
++    if (self == 2) return ally ? 15800 : 15700;
++    if (ally == 2) return self ? 15800 : 15400;
++    return self && ally ? 12400 : 11900;
++}
++
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+                             const struct SGTacticalPlan *plan, u8 *target)
+@@ -4910,6 +4976,8 @@
+         || gLastMoves[battler] == move || !IsBattlerAlive(battler) || !IsBattlerAlive(foe)) return 0;
+     if (move == MOVE_HEAL_PULSE || move == MOVE_FLORAL_HEALING)
+         return SGTacticalAllyHeal(battler, foe, move, plan, target);
++    if (move == MOVE_LIFE_DEW)
++        return SGTacticalLifeDew(battler, foe, move, plan, target);
+     enum MoveTarget kind = GetBattlerMoveTargetType(battler, move);
+     if (kind != GetMoveTarget(move) || (kind != TARGET_USER && kind != TARGET_ALLY)) return 0;
+     u32 hp = gBattleMons[battler].hp, maxHP = gBattleMons[battler].maxHP;
