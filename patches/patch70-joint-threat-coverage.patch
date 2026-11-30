@@ -1,0 +1,123 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5589,6 +5589,108 @@
+     return bonus;
+ }
+ 
++/* Patch70: a conditional two-action coverage estimate, never a fabricated
++ * receipt. A prospective partner option is only a weak tie-breaking signal;
++ * actual native mask, identity and selection remain independently authoritative.
++ * Do not credit survival if any pending/residual pressure is still lethal. */
++static bool32 SGTacticalTimelyCoverage(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low, bool32 fakeOut)
++{
++    if (!low || !IsBattlerAlive(actor) || !IsBattlerAlive(foe)
++        || gBattleMons[actor].volatiles.rechargeTimer || gBattleMons[actor].volatiles.multipleTurns
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || SGTacticalAccuracy(actor, foe, move) != 100
++        || SGTacticalRedirectRisk(actor, foe, move) || SGTacticalSwitchExposure(actor, foe, move) >= 30
++        || SGTacticalOffenseDropExposure(actor, move) >= 15
++        || !SGTacticalBeforeThreats(actor, foe, move)
++        || gBattleMons[foe].volatiles.substitute || GetActiveGimmick(foe) == GIMMICK_DYNAMAX)
++        return FALSE;
++    enum Type own[3];
++    GetBattlerTypes(actor, FALSE, own);
++    if (GetActiveGimmick(actor) != GIMMICK_NONE
++        || SGTacticalEarlyPressure(actor, move, own) >= gBattleMons[actor].hp) return FALSE;
++    if (fakeOut && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS)
++        && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST) && !SGTacticalTrait(actor, ABILITY_SHEER_FORCE)
++        && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK)) return TRUE;
++    return low >= SGTacticalFocusHP(foe)
++        && !SGTacticalTrait(foe, ABILITY_STURDY) && !SGTacticalTrait(foe, ABILITY_DISGUISE)
++        && !SGTacticalTrait(foe, ABILITY_ICE_FACE) && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH)
++        && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
++}
++
++static bool32 SGTacticalOtherCoverage(enum BattlerId actor, enum BattlerId other, const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!IsBattlerAlive(partner) || !IsBattlerAlive(other)) return FALSE;
++    if (plan)
++    {
++        if (plan->target != other) return FALSE;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            if (gBattleMons[partner].moves[i] == plan->move && SGTacticalEnemyMoveAvailable(partner, i))
++                return SGTacticalTimelyCoverage(partner, other, plan->move,
++                    SGTacticalPartnerHit(actor, other, plan), FALSE);
++        return FALSE;
++    }
++    enum Type types[3];
++    GetBattlerTypes(partner, FALSE, types);
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move move = gBattleMons[partner].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(partner, i)) continue;
++        u32 low = SGTacticalPlainRange(partner, other, move, types).low;
++        if (SGTacticalTimelyCoverage(partner, other, move, low, FALSE)) return TRUE;
++    }
++    return FALSE;
++}
++
++static u32 SGTacticalJointCoverageBonus(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                         u32 low, bool32 fakeOut, const struct SGTacticalPlan *plan)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe ^ 2)
++        || !SGTacticalTimelyCoverage(actor, foe, move, low, fakeOut)) return 0;
++    enum BattlerId other = foe ^ 2;
++    bool32 paired = SGTacticalOtherCoverage(actor, other, plan);
++    u32 bonus = 0;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        if (!IsBattlerAlive(victim)) continue;
++        enum Type types[3];
++        GetBattlerTypes(victim, FALSE, types);
++        u32 hp = gBattleMons[victim].hp, pressure = SGTacticalPressure(victim, types);
++        if (!hp || pressure >= 65535 || pressure < hp) continue;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim), o = SGTacticalReadThreat(other, victim);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        u32 rest = o.physical > o.special ? o.physical : o.special;
++        if (!hit || !t.known || pressure < hit || pressure - hit < hp) continue; /* existing crossover bonus owns this */
++        if (paired && o.known && rest && pressure - hit >= rest
++            && pressure - hit - rest < hp && pressure - rest >= hp)
++            bonus += plan ? 6000 : 1800; /* actual prior versus uncommitted possibility */
++        else if (victim == actor && hit >= hp)
++            bonus += 1200; /* remove an independently lethal immediate source, not a survival claim */
++    }
++    return bonus;
++}
++
++/* Own immediate lethal exposure should compete with partner-only danger.
++ * Unlike a rescue bonus, this is a bounded urgency preference even when
++ * order is uncertain: the later early-action and cost gates still apply. */
++static u32 SGTacticalActorUrgency(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe ^ 2)
++        || !gBattleMons[actor].hp || low < SGTacticalFocusHP(foe)
++        || SGTacticalAccuracy(actor, foe, move) != 100
++        || SGTacticalRedirectRisk(actor, foe, move) || SGTacticalSwitchExposure(actor, foe, move) >= 30
++        || gBattleMons[foe].volatiles.substitute) return 0;
++    struct SGTacticalThreat t = SGTacticalReadThreat(foe, actor);
++    u32 hit = t.physical > t.special ? t.physical : t.special;
++    u32 hp = gBattleMons[actor].hp;
++    if (!t.known || hit < hp) return 0;
++    u32 ratio = hit * 100 / hp;
++    if (ratio > 200) ratio = 200;
++    return 1000 + (ratio - 100) * 30;
++}
++
+ static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
+ {
+@@ -5669,7 +5771,11 @@
+         if (!spread && !redirectRisk) score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
+         if (!single && !spread && score && !redirectRisk)
++        {
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
++            score += SGTacticalJointCoverageBonus(battler, foe, move, range.low, fakeOut, plan);
++            score += SGTacticalActorUrgency(battler, foe, move, range.low);
++        }
+         if (redirectRisk)
+         {
+             /* Score the likely actual recipient, not the requested foe.
