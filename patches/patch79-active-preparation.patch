@@ -1,0 +1,56 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5470,6 +5470,29 @@
+     return recharging == 1 && SGTacticalComboThreatKnown(1, TRUE) && SGTacticalComboThreatKnown(3, TRUE);
+ }
+ 
++/* Patch79: ordinary active turns can also offer a two-turn preparation
++ * opportunity. Never discount this turn's hits, and do not treat a
++ * possible sleep, flinch, switch, or other denial as a guaranteed action. */
++static bool32 SGTacticalActivePreparationWindow(enum BattlerId actor)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL) || gBattleMons[i].volatiles.multipleTurns
++            || gBattleMons[i].volatiles.rechargeTimer || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE)
++            return FALSE;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (m <= MOVE_NONE || m >= MOVES_COUNT || !gBattleMons[foe].pp[i]) continue;
++            if (!IsBattleMoveStatus(m) && !SGTacticalThreatMove(foe, m, FALSE)) return FALSE;
++        }
++    return SGTacticalComboThreatKnown(1, TRUE) && SGTacticalComboThreatKnown(3, TRUE);
++}
++
+ static bool32 SGTacticalPreparationWindow(enum BattlerId actor)
+ {
+     return SGTacticalRechargeWindow(actor) || SGTacticalMixedRechargeWindow(actor);
+@@ -5594,7 +5617,8 @@
+     if (!gain) return FALSE;
+     enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
+     bool32 dualRecharge = SGTacticalRechargeWindow(healer);
+-    if (dualRecharge || SGTacticalMixedRechargeWindow(healer))
++    bool32 active = SGTacticalActivePreparationWindow(healer);
++    if (dualRecharge || SGTacticalMixedRechargeWindow(healer) || active)
+     {
+         enum Type ht[3], st[3]; GetBattlerTypes(healer, FALSE, ht); GetBattlerTypes(setter, FALSE, st);
+         u32 fixed, hits[2], reduced[2];
+@@ -5603,7 +5627,12 @@
+             && SGTacticalRechargeForecast(victim, screen, &fixed, hits, reduced) && fixed < hp)
+         {
+             u32 fullNext = fixed + hits[0] + hits[1], screened = fixed + reduced[0] + reduced[1];
+-            if (fullNext >= hp + gain && screened >= hp && screened < hp + gain && screened < fullNext) return TRUE;
++            /* On ordinary turns, require the real capped gain and enough
++             * survival margin for both actors before granting future credit.
++             * Count the full current turn even if the screen acts first. */
++            if (fullNext >= hp + gain && screened >= hp && screened < hp + gain && screened < fullNext
++                && (!active || (gain >= (maxHP + 7) / 8
++                    && SGTacticalEarlyPressureFor(healer, victim, heal, own) < hp))) return TRUE;
+         }
+         if (dualRecharge) return FALSE;
+     }
