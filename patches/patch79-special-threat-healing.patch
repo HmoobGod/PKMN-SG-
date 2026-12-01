@@ -1,0 +1,82 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5718,6 +5718,46 @@
+     return 3000 + gain * 10000 / maxHP + incoming * 2000 / hp;
+ }
+ 
++/* Patch79: a concentrated special attacker can threaten a wounded ally
++ * next turn even when healing cannot cover both foes focusing that ally.
++ * Retain all current pressure and fixed next-turn costs; conditional
++ * ranking only, never a full-focus rescue or an enemy-action prediction. */
++static u32 SGTacticalSpecialHealReserve(enum BattlerId actor, enum BattlerId victim,
++                                         enum Move heal, u32 amount)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)
++        || !IsOnPlayerSide(victim) || !SGTacticalComboAvailable(actor, heal)
++        || !SGTacticalAllyHealSafe(actor, actor ^ 2) || gBattleMons[victim].volatiles.healBlock) return 0;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL) || gBattleMons[i].volatiles.multipleTurns
++            || gBattleMons[i].volatiles.rechargeTimer) return 0;
++    if (!SGTacticalComboThreatKnown(1, TRUE) || !SGTacticalComboThreatKnown(3, TRUE)) return 0;
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp >= maxHP || maxHP - hp < (maxHP + 3) / 4 || !amount) return 0;
++    u32 gain = amount < maxHP - hp ? amount : maxHP - hp;
++    if (gain < (maxHP + 7) / 8) return 0;
++    enum Type own[3], caster[3]; GetBattlerTypes(victim, FALSE, own); GetBattlerTypes(actor, FALSE, caster);
++    if (SGTacticalPressure(actor, caster) >= gBattleMons[actor].hp
++        || SGTacticalEarlyPressureFor(actor, victim, heal, own) >= hp) return 0;
++    u32 fixed, hits[2], reduced[2];
++    if (!SGTacticalRechargeForecast(victim, MOVE_NONE, &fixed, hits, reduced) || fixed >= hp) return 0;
++    /* Full focus remains lethal even after the heal: this score must not
++     * outrank ordinary full-rescue/KO grades. Both threats must exist. */
++    if (!hits[0] || !hits[1] || fixed + hits[0] + hits[1] < hp + gain) return 0;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        struct SGTacticalThreat t = SGTacticalReadThreatAt(foe, victim, FALSE, TRUE);
++        u32 hit = hits[foe / 2];
++        if (t.known && t.special > t.physical && t.special == hit
++            && hit >= hits[(foe / 2) ^ 1] && fixed + hit >= hp && fixed + hit < hp + gain)
++            return heal == MOVE_LIFE_DEW ? 9700 : 11100;
++    }
++    return 0;
++}
++
+ static u32 SGTacticalAllyHeal(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const struct SGTacticalPlan *plan, u8 *target)
+ {
+@@ -5764,6 +5804,8 @@
+             return 12200;
+         }
+         u32 reserve = SGTacticalHealingReserve(hp, maxHP, maxHP / 2, incoming, late, next);
++        u32 specialReserve = SGTacticalSpecialHealReserve(actor, partner, move, maxHP / 2);
++        if (specialReserve > reserve) reserve = specialReserve;
+         if (reserve) { *target = partner; return reserve; }
+     }
+     u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+@@ -5900,6 +5942,10 @@
+         u32 otherOpportunity = SGTacticalRechargeHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
+         if (otherOpportunity > opportunity) opportunity = otherOpportunity;
+         if (opportunity > combo) combo = opportunity;
++        u32 specialSelf = SGTacticalSpecialHealReserve(actor, actor, move, gBattleMons[actor].maxHP / 4);
++        u32 specialAlly = SGTacticalSpecialHealReserve(actor, partner, move, gBattleMons[partner].maxHP / 4);
++        if (specialSelf > combo) combo = specialSelf;
++        if (specialAlly > combo) combo = specialAlly;
+         if (combo) *target = actor;
+         return combo;
+     }
+@@ -5911,7 +5957,11 @@
+     if (ally == 2) return self ? 15800 : 15400;
+     if (self == 1 || ally == 1) return self && ally ? 12400 : 11900;
+     if (splitSelf || splitAlly) return (splitSelf && ally) || (splitAlly && self) ? 14500 : splitSelf ? 13500 : 12800;
+-    return self && ally ? 10500 : 6200;
++    u32 specialSelf = SGTacticalSpecialHealReserve(actor, actor, move, gBattleMons[actor].maxHP / 4);
++    u32 specialAlly = SGTacticalSpecialHealReserve(actor, partner, move, gBattleMons[partner].maxHP / 4);
++    u32 specialReserve = specialSelf > specialAlly ? specialSelf : specialAlly;
++    u32 reserve = self && ally ? 10500 : 6200;
++    return specialReserve > reserve ? specialReserve : reserve;
+ }
+ 
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
