@@ -1,0 +1,240 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3448,6 +3448,42 @@
+     return !SGTacticalRecoveryEarly(foe, actor, gLockedMoves[foe], move);
+ }
+ 
++static bool32 CanMoveSkipAccuracyCheck(enum BattlerId battlerAtk, u32 move);
++
++/* Prospective semi-invulnerability is an exposure, not the enemy's chosen
++ * action. Only ordinary doubles and PP-backed initial charge options are
++ * considered. Use the same conservative order estimate as recovery. */
++static u32 SGTacticalChargeExposure(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (move <= MOVE_NONE || move >= MOVES_COUNT || actor >= gBattlersCount || foe >= gBattlersCount
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe) || !IsBattlerAlive(foe)
++        || gBattleMons[foe].volatiles.multipleTurns || gBattleMons[foe].volatiles.semiInvulnerable != STATE_NONE
++        || gBattleMons[foe].volatiles.rechargeTimer || (gBattleMons[foe].status1 & (STATUS1_SLEEP | STATUS1_FREEZE))
++        || GetActiveGimmick(foe) != GIMMICK_NONE || GetActiveGimmick(actor) != GIMMICK_NONE
++        || gBattleMons[actor].volatiles.battlerWithSureHit == foe + 1
++        || CanMoveSkipAccuracyCheck(actor, move)
++        || SGTacticalTrait(actor, ABILITY_NO_GUARD) || SGTacticalTrait(foe, ABILITY_NO_GUARD)) return 0;
++    u32 choices = 0, exposed = 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move charge = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++        choices++;
++        if (GetMoveEffect(charge) != EFFECT_SEMI_INVULNERABLE || SGTacticalChargeReady(foe, charge)
++            || !SGTacticalRecoveryEarly(actor, foe, move, charge)) continue;
++        enum SemiInvulnerableState state = GetMoveTwoTurnAttackStatus(charge);
++        if (state == STATE_UNDERGROUND && MoveDamagesUnderground(move)) continue;
++        if (state == STATE_UNDERWATER && MoveDamagesUnderWater(move)) continue;
++        if (state == STATE_ON_AIR && (MoveDamagesAirborne(move) || MoveDamagesAirborneDoubleDamage(move))) continue;
++        if (state == STATE_UNDERGROUND || state == STATE_UNDERWATER || state == STATE_ON_AIR || state == STATE_PHANTOM_FORCE)
++            exposed++;
++    }
++    /* Nonzero even when several other actions are available. This is a
++     * bounded preference weight, not an empirical probability. */
++    return exposed ? 30 + 35 * exposed / choices : 0;
++}
++
+ static bool32 SGTacticalThreatMove(enum BattlerId foe, enum Move move, bool32 forecast)
+ {
+     if (move == MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move) || !GetMovePower(move)) return FALSE;
+@@ -3942,6 +3978,55 @@
+     return forecast;
+ }
+ 
++/* A pre-charge offensive drop may make a later return survivable.
++ * Only credit a strict modeled crossover on that charge itself, never
++ * assume the opposing side chooses it or the ally survives all damage. */
++static bool32 SGTacticalChargeDebuff(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe) || gBattleMons[foe].volatiles.multipleTurns
++        || gBattleMons[foe].volatiles.semiInvulnerable != STATE_NONE || gSideTimers[GetBattlerSide(foe)].followmeTimer
++        || SGTacticalAccuracy(actor, foe, move) != 100 || GetActiveGimmick(foe) != GIMMICK_NONE
++        || GetActiveGimmick(actor) != GIMMICK_NONE || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))
++        || SGTacticalConfusionHit(actor) || SGTacticalTrait(foe, ABILITY_GUTS)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    bool32 physical = effect == EFFECT_ATTACK_DOWN || effect == EFFECT_ATTACK_DOWN_2;
++    bool32 special = effect == EFFECT_SPECIAL_ATTACK_DOWN || effect == EFFECT_SPECIAL_ATTACK_DOWN_2;
++    if ((!physical && !special) || (physical && SGTacticalTrait(foe, ABILITY_HYPER_CUTTER))) return FALSE;
++    enum Type own[3], enemy[3];
++    GetBattlerTypes(actor, FALSE, own);
++    GetBattlerTypes(foe, FALSE, enemy);
++    if (SGTacticalPressure(actor, own) >= gBattleMons[actor].hp || SGTacticalChargeExposure(actor, foe, move)) return FALSE;
++    u32 lowered = SGTacticalLoweredOffense(foe, physical ? STAT_ATK : STAT_SPATK,
++        effect == EFFECT_ATTACK_DOWN_2 || effect == EFFECT_SPECIAL_ATTACK_DOWN_2 ? 2 : 1);
++    if (!lowered) return FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move charge = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i) || GetMoveEffect(charge) != EFFECT_SEMI_INVULNERABLE
++            || SGTacticalChargeReady(foe, charge) || !SGTacticalThreatMove(foe, charge, TRUE)
++            || SGTacticalRecoveryEarly(actor, foe, move, charge)
++            || GetMoveCategory(charge) != (physical ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)) continue;
++        enum SemiInvulnerableState state = GetMoveTwoTurnAttackStatus(charge);
++        if (state != STATE_UNDERGROUND && state != STATE_UNDERWATER && state != STATE_ON_AIR && state != STATE_PHANTOM_FORCE) continue;
++        for (enum BattlerId victim = 0; victim < 4; victim += 2)
++        {
++            if (!IsBattlerAlive(victim) || SGTacticalTrait(victim, ABILITY_UNAWARE)) continue;
++            enum Type types[3];
++            GetBattlerTypes(victim, FALSE, types);
++            u32 hp = gBattleMons[victim].hp, pressure = SGTacticalPressure(victim, types);
++            if (!hp || pressure >= hp) continue;
++            u32 hit = SGTacticalDamage(foe, victim, charge, enemy, types);
++            u32 after = SGTacticalDamageRangePowerAttack(foe, victim, charge, enemy, types,
++                SGTacticalMovePower(foe, victim, charge), lowered).high;
++            if (hit >= hp && after < hp && after < hit && after + pressure < hp) return TRUE;
++        }
++    }
++    return FALSE;
++}
++
+ static inline bool32 SGTacticalDebuffRescue(enum BattlerId actor, enum BattlerId foe, enum Move move)
+ {
+     return SGTacticalDebuffForecast(actor, foe, move) == 2;
+@@ -4327,6 +4412,7 @@
+             if (forecast == 2) return 15500;
+             if (forecast == 1) return 11800;
+             if (forecast == 3) return 8800;
++            if (SGTacticalChargeDebuff(battler, foe, move)) return 9800;
+             if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
+         }
+     }
+@@ -4377,7 +4463,8 @@
+ static u32 SGTacticalPlainHit(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const enum Type ownTypes[3])
+ {
+-    return SGTacticalPlainRange(actor, foe, move, ownTypes).high;
++    u32 hit = SGTacticalPlainRange(actor, foe, move, ownTypes).high;
++    return hit * (100 - SGTacticalChargeExposure(actor, foe, move)) / 100;
+ }
+ 
+ /* Native CancelerSetTargets may change the selected target before PP is
+@@ -4519,6 +4606,7 @@
+         || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.rechargeTimer
+         || gBattleMons[partner].volatiles.multipleTurns
+         || SGTacticalRedirectRisk(partner, foe, plan->move)
++        || SGTacticalChargeExposure(partner, foe, plan->move)
+         || SGTacticalSwitchExposure(partner, foe, plan->move) >= 30
+         || SGTacticalOffenseDropExposure(partner, plan->move) >= 15
+         || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
+@@ -4568,6 +4656,42 @@
+     return hp + heal;
+ }
+ 
++/* Native CancelerSetTargets can redirect a chosen opposing slot after a
++ * faster teammate KOs its occupant. Use the prior owned receipt only to
++ * discount a potentially wasted action; do not promise damage to the other
++ * slot, change a target, or assume that the teammate's KO will occur. */
++static u32 SGTacticalVacancyRisk(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                 const struct SGTacticalPlan *plan)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !plan || plan->target != foe || move <= MOVE_NONE || move >= MOVES_COUNT
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe) || !IsBattlerAlive(foe ^ 2)
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || plan->move <= MOVE_NONE || plan->move >= MOVES_COUNT
++        || SGTacticalRecoveryEarly(actor ^ 2, actor, plan->move, move)
++        || SGTacticalPartnerHit(actor, foe, plan) < SGTacticalFocusHP(foe)) return 0;
++    /* A substitute or KO-protection makes this weaker. Do not treat that
++     * case as a reliable vacancy, even if the damage estimate is high. */
++    if (gBattleMons[foe].volatiles.substitute || SGTacticalTrait(foe, ABILITY_STURDY)
++        || SGTacticalTrait(foe, ABILITY_DISGUISE) || SGTacticalTrait(foe, ABILITY_ICE_FACE)
++        || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH) || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND)) return 0;
++    bool32 pp = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[actor ^ 2].moves[i] == plan->move && SGTacticalEnemyMoveAvailable(actor ^ 2, i)) pp = TRUE;
++    if (!pp) return 0;
++    enum BattlerId other = foe ^ 2;
++    if (!SGTacticalReachable(actor, other, move)) return 75;
++    u32 risk = SGTacticalChargeExposure(actor, other, move);
++    if (risk) return 50 + risk / 3;
++    if (!IsBattleMoveStatus(move) && GetMoveEffect(move) == EFFECT_HIT)
++    {
++        enum Type own[3];
++        GetBattlerTypes(actor, FALSE, own);
++        if (!SGTacticalPlainRange(actor, other, move, own).high) return 75;
++    }
++    return 0;
++}
++
+ /* A spread attack can keep its surviving target contribution if the
+  * faster, receipt-backed partner is modeled to KO one foe first. The
+  * original target remains native; never assume that the KO is certain. */
+@@ -5262,6 +5386,7 @@
+         if ((mask & (1u << i)) || !info->currentPp[i]) continue;
+         enum Move hit = info->moves[i];
+         u32 damage = SGTacticalRedirectRisk(battler, foe, hit) ? 0 : SGTacticalPlainHit(battler, foe, hit, info->monTypes);
++        if (damage) damage = damage * (100 - SGTacticalVacancyRisk(battler, foe, hit, plan)) / 100;
+         if (damage > direct) direct = damage;
+         if (!damage) continue;
+         if (GetMoveCategory(hit) == DAMAGE_CATEGORY_PHYSICAL && damage > physical) physical = damage;
+@@ -5553,6 +5678,7 @@
+         || !IsBattlerAlive(foe ^ 2) || !IsBattlerAlive(actor ^ 2) || !low
+         || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
+         || SGTacticalAccuracy(actor, foe, move) != 100
++        || SGTacticalChargeExposure(actor, foe, move)
+         || !SGTacticalBeforeThreats(actor, foe, move)
+         || gBattleMons[foe].volatiles.substitute || GetActiveGimmick(foe) == GIMMICK_DYNAMAX) return 0;
+     enum BattlerId partner = actor ^ 2;
+@@ -5730,7 +5856,10 @@
+         else if (!spread) continue;
+         u32 damage = range.high;
+         bool32 redirectRisk = !single && !spread && SGTacticalRedirectRisk(battler, foe, move);
+-        if (!fakeOut && !redirectRisk && damage > bestDamage) bestDamage = damage;
++        u32 chargeRisk = single ? 0 : SGTacticalChargeExposure(battler, foe, move);
++        u32 vacancy = single || spread ? 0 : SGTacticalVacancyRisk(battler, foe, move, plan);
++        u32 expected = damage * (100 - chargeRisk) / 100 * (100 - vacancy) / 100;
++        if (!fakeOut && !redirectRisk && expected > bestDamage) bestDamage = expected;
+         u32 score = SGTacticalDamageScore(range, gBattleMons[foe].hp, SGTacticalAccuracy(battler, foe, move));
+         if (fakeOut && damage && score < 10000 && !gBattleMons[foe].volatiles.substitute
+             && !SGTacticalTrait(foe, ABILITY_INNER_FOCUS) && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST)
+@@ -5748,6 +5877,8 @@
+             if (SGTacticalReachable(battler, other, move))
+                 r = SGTacticalDamageRange(battler, other, move, info->monTypes, types);
+             u32 extra = SGTacticalDamageScore(r, gBattleMons[other].hp, SGTacticalAccuracy(battler, other, move));
++            extra = extra * (100 - SGTacticalChargeExposure(battler, other, move)) / 100;
++            score = score * (100 - chargeRisk) / 100;
+             /* One Life Orb cost per move, no contact. Forecast only; Wide
+              * Guard and other execution-time effects remain native. */
+             if (r.high > damage) damage = r.high;
+@@ -5768,9 +5899,9 @@
+             }
+         }
+ 
+-        if (!spread && !redirectRisk) score = SGTacticalCoordinate(battler, foe, move, score, plan);
++        if (!spread && !redirectRisk && !chargeRisk) score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         else if (!IsBattlerAlive(foe ^ 2)) score = SGTacticalSpreadContribution(battler, foe, move, score, plan);
+-        if (!single && !spread && score && !redirectRisk)
++        if (!single && !spread && score && !redirectRisk && !chargeRisk && !vacancy)
+         {
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
+             score += SGTacticalJointCoverageBonus(battler, foe, move, range.low, fakeOut, plan);
+@@ -5798,6 +5929,8 @@
+         }
+         if (!single && score)
+         {
++            if (!spread && chargeRisk) score = 1 + (score - 1) * (100 - chargeRisk) / 100;
++            if (vacancy) score = 1 + (score - 1) * (100 - vacancy) / 100;
+             u32 exposure = spread ? 0 : SGTacticalSwitchExposure(battler, foe, move);
+             u32 drop = SGTacticalOffenseDropExposure(battler, move);
+             if (exposure) score = 1 + (score - 1) * (100 - exposure) / 100;
+@@ -5835,6 +5968,11 @@
+                 && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_SPECIAL)) score = 0;
+         }
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
++        if (!single && score)
++        {
++            score = 1 + (score - 1) * (100 - SGTacticalChargeExposure(battler, foe, move)) / 100;
++            score = 1 + (score - 1) * (100 - SGTacticalVacancyRisk(battler, foe, move, plan)) / 100;
++        }
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     return bestScore;
