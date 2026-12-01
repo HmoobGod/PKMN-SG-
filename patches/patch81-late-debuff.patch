@@ -1,0 +1,98 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3980,7 +3980,78 @@
+     return lowered < SGTacticalStat(foe, stat) ? lowered : 0;
+ }
+ 
+-/* 2: immediate rescue; 1: preventive two-turn crossover; 3: graded prevention; 0: neither.
++/* Patch81: a slower offensive debuff cannot undo earlier damage. In an
++ * ordinary two-foe battle, preserve all current pressure and compare the
++ * full next-turn pressure against the lowered next-turn worst hit. Only
++ * award conditional preparation for a material survival crossover. */
++static bool32 SGTacticalLateDebuffReserve(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                         u32 loweredPhysical, u32 loweredSpecial)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++    {
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || gBattleMons[i].volatiles.multipleTurns || gBattleMons[i].volatiles.rechargeTimer
++            || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE
++            || gBattleMons[i].volatiles.disabledMove || gBattleMons[i].volatiles.encoreTimer) return FALSE;
++        if (IsOnPlayerSide(i)) continue;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            enum Move m = gBattleMons[i].moves[j];
++            if (m <= MOVE_NONE || m >= MOVES_COUNT || !gBattleMons[i].pp[j]) continue;
++            if (IsBattleMoveStatus(m)) continue;
++            if (!SGTacticalImmediateEffect(m) || !SGTacticalThreatMove(i, m, FALSE)
++                || GetMoveEffect(m) == EFFECT_POWER_BASED_ON_TARGET_HP
++                || GetMoveEffect(m) == EFFECT_POWER_BASED_ON_USER_HP
++                || GetMoveEffect(m) == EFFECT_FLAIL || GetMoveEffect(m) == EFFECT_BRINE) return FALSE;
++        }
++    }
++    enum Type own[3], enemy[3];
++    GetBattlerTypes(actor, FALSE, own);
++    if (SGTacticalPressure(actor, own) >= gBattleMons[actor].hp) return FALSE;
++    GetBattlerTypes(foe, FALSE, enemy);
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        if (SGTacticalTrait(victim, ABILITY_UNAWARE)) continue;
++        enum Type types[3]; GetBattlerTypes(victim, FALSE, types);
++        u32 hp = gBattleMons[victim].hp, now = SGTacticalPressure(victim, types);
++        if (now >= hp || now >= 65535) continue;
++        u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++        if (pending < due || now < due) continue;
++        struct SGTacticalThreat t = SGTacticalReadThreatAt(foe, victim, FALSE, TRUE);
++        u32 before = t.physical > t.special ? t.physical : t.special, after = 0;
++        bool32 late = FALSE;
++        if (!t.known || !before) continue;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 hit = SGTacticalDamage(foe, victim, m, enemy, types);
++            u32 lowered = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL ? loweredPhysical : loweredSpecial;
++            if (lowered)
++            {
++                u32 nextHit = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types,
++                    SGTacticalMovePower(foe, victim, m), lowered).high;
++                if (GetMoveEffect(m) == EFFECT_HIT && GetMoveStrikeCount(m) == 2) nextHit *= 2;
++                if (nextHit < hit && SGTacticalRecoveryEarly(actor, foe, move, m)) late = TRUE;
++                hit = nextHit;
++            }
++            if (hit > after) after = hit;
++        }
++        u32 next = SGTacticalNextPressure(victim, types);
++        if (!late || after >= before || next >= 65535 || next < before
++            || before - after < (gBattleMons[victim].maxHP + 15u) / 16) continue;
++        u32 total = now + next + pending - due;
++        if (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) total += gBattleMons[victim].maxHP / 16 + 1;
++        if (total >= hp && total - before + after < hp) return TRUE;
++    }
++    return FALSE;
++}
++
++/* 2: immediate rescue; 1: preventive two-turn crossover; 3: graded prevention;
++ * 4: late debuff next-turn preparation; 0: neither.
+  * For dual reductions, model the two categories separately. A zero override
+  * means no credited decrease. Never assume either stat change succeeds. */
+ static u32 SGTacticalDebuffForecast(enum BattlerId actor, enum BattlerId foe, enum Move move)
+@@ -4062,6 +4133,7 @@
+             forecast = 3;
+         }
+     }
++    if (forecast != 1 && SGTacticalLateDebuffReserve(actor, foe, move, loweredPhysical, loweredSpecial)) return 4;
+     return forecast;
+ }
+ 
+@@ -4498,6 +4570,7 @@
+             u32 forecast = SGTacticalDebuffForecast(battler, foe, move);
+             if (forecast == 2) return 15500;
+             if (forecast == 1) return 11800;
++            if (forecast == 4) return 11000;
+             if (forecast == 3) return 8800;
+             if (SGTacticalChargeDebuff(battler, foe, move)) return 9800;
+             if (bestDamage * 3 >= gBattleMons[foe].hp && !(emergency && mitigation)) return 0;
