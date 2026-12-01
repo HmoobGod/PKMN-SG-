@@ -1,0 +1,268 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5396,6 +5396,136 @@
+     return TRUE;
+ }
+ 
++/* Patch76: conditional two-action recovery plus barrier planning. No
++ * selected opponent action, hypothetical state write, or legality change.
++ * A prospective partner option is weaker than a committed receipt. */
++static bool32 SGTacticalComboAvailable(enum BattlerId actor, enum Move move)
++{
++    if (move <= MOVE_NONE || move >= MOVES_COUNT || !IsBattlerAlive(actor)
++        || GetActiveGimmick(actor) != GIMMICK_NONE || gBattleMons[actor].volatiles.multipleTurns
++        || gBattleMons[actor].volatiles.rechargeTimer || gLastMoves[actor] == move
++        || !SGTacticalSupportReady(actor, move)) return FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[actor].moves[i] == move && SGTacticalMovePPAvailable(actor, i)) return TRUE;
++    return FALSE;
++}
++
++/* Use the same charge-lock availability as the immediate threat reader;
++ * refuse new combination credit for unmodeled damaging alternatives. */
++static bool32 SGTacticalComboThreatKnown(enum BattlerId foe, bool32 healedTarget)
++{
++    if (!IsBattlerAlive(foe)) return TRUE;
++    enum Move locked = gLockedMoves[foe];
++    bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++        && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (gBattleMons[foe].volatiles.rechargeTimer
++            || (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))) continue;
++        if (GetMoveEffect(m) == EFFECT_SNATCH) return FALSE;
++        if (IsBattleMoveStatus(m)) continue;
++        if ((healedTarget && GetMoveEffect(m) == EFFECT_POWER_BASED_ON_TARGET_HP)
++            || !SGTacticalThreatMove(foe, m, TRUE)) return FALSE;
++    }
++    return TRUE;
++}
++
++static bool32 SGTacticalComboScreenHeal(enum BattlerId healer, enum Move heal,
++                                      enum BattlerId setter, enum Move screen, enum BattlerId victim)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || setter != (healer ^ 2)
++        || !IsOnPlayerSide(healer) || !IsOnPlayerSide(setter) || !IsBattlerAlive(victim)
++        || (victim != healer && victim != setter) || GetActiveGimmick(victim) != GIMMICK_NONE
++        || !SGTacticalComboAvailable(healer, heal) || !SGTacticalComboAvailable(setter, screen)
++        || !SGTacticalAllyHealSafe(healer, setter) || gBattleMons[healer].volatiles.healBlock
++        || gBattleMons[victim].volatiles.healBlock) return FALSE;
++    bool32 physical = screen == MOVE_REFLECT && GetMoveEffect(screen) == EFFECT_REFLECT;
++    if (!physical && !(screen == MOVE_LIGHT_SCREEN && GetMoveEffect(screen) == EFFECT_LIGHT_SCREEN)) return FALSE;
++    if (GetMoveTarget(screen) != TARGET_USER || GetBattlerMoveTargetType(setter, screen) != TARGET_USER
++        || gSideStatuses[GetBattlerSide(setter)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN))) return FALSE;
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP, gain;
++    if (!hp || hp >= maxHP) return FALSE;
++    if (heal == MOVE_LIFE_DEW && GetMoveEffect(heal) == EFFECT_LIFE_DEW
++        && GetMoveTarget(heal) == TARGET_USER && GetBattlerMoveTargetType(healer, heal) == TARGET_USER)
++    {
++        if (gBattleMons[setter].volatiles.healBlock) return FALSE;
++        gain = maxHP / 4;
++    }
++    else if ((heal == MOVE_HEAL_PULSE || heal == MOVE_FLORAL_HEALING) && victim == setter
++        && GetMoveEffect(heal) == EFFECT_HEAL_PULSE && GetMoveTarget(heal) == TARGET_SELECTED
++        && GetBattlerMoveTargetType(healer, heal) == TARGET_SELECTED
++        && !gBattleMons[victim].volatiles.substitute && SGTacticalReachable(healer, victim, heal))
++        gain = maxHP / 2;
++    else return FALSE;
++    if (gain > maxHP - hp) gain = maxHP - hp;
++    if (!gain) return FALSE;
++    enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++    u32 full = SGTacticalPressure(victim, own);
++    if (full >= 65535 || full < hp + gain
++        || SGTacticalEarlyPressureFor(healer, victim, heal, own) >= hp) return FALSE;
++    u32 reduced = SGTacticalPendingDamage(victim) + SGTacticalResidualCost(victim) + SGTacticalConfusionPressure(victim);
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        if (SGTacticalScreenBreaker(foe) || !SGTacticalComboThreatKnown(foe, TRUE)) return FALSE;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        if (!t.known) return FALSE;
++        enum Type types[3]; GetBattlerTypes(foe, FALSE, types);
++        u32 worst = 0;
++        bool32 bypass = SGTacticalTrait(foe, ABILITY_INFILTRATOR) || SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++            || SGTacticalTrait(foe, ABILITY_TIDAL_DEITY);
++        enum Move locked = gLockedMoves[foe];
++        bool32 charging = gBattleMons[foe].volatiles.multipleTurns && locked > MOVE_NONE
++            && locked < MOVES_COUNT && SGTacticalChargeEffect(locked);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (gBattleMons[foe].volatiles.rechargeTimer
++                || (charging ? m != locked : !SGTacticalEnemyMoveAvailable(foe, i))) continue;
++            if (!SGTacticalThreatMove(foe, m, FALSE)) continue;
++            u32 hit = SGTacticalDamage(foe, victim, m, types, own);
++            if (!bypass && GetMoveCategory(m) == (physical ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)
++                && !SGTacticalRecoveryEarly(setter, foe, screen, m) && hit)
++                hit = (hit * 2 + 2) / 3 + 1; /* round conservatively */
++            if (hit > worst) worst = hit;
++        }
++        reduced += worst;
++    }
++    /* Both actions must matter independently; neither is a free heal or
++     * an already-established screen. Fixed damage remains in both totals. */
++    return reduced >= hp && reduced < hp + gain && full > reduced;
++}
++
++static u32 SGTacticalHealScreenGrade(enum BattlerId actor, enum Move move, bool32 healing,
++                                     const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || !IsBattlerAlive(partner)) return 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move other = plan ? plan->move : gBattleMons[partner].moves[i];
++        enum Move heal = healing ? move : other, screen = healing ? other : move;
++        enum BattlerId healer = healing ? actor : partner, setter = healer ^ 2;
++        if ((screen == MOVE_REFLECT || screen == MOVE_LIGHT_SCREEN)
++            && (heal == MOVE_LIFE_DEW || heal == MOVE_HEAL_PULSE || heal == MOVE_FLORAL_HEALING))
++        {
++            enum BattlerId expected = healing || heal == MOVE_LIFE_DEW ? partner : actor;
++            if (!plan || plan->target == expected)
++                for (enum BattlerId victim = 0; victim < 4; victim += 2)
++                    if (SGTacticalComboScreenHeal(healer, heal, setter, screen, victim))
++                        return plan ? 14400 : 8800;
++        }
++        if (plan) break;
++    }
++    return 0;
++}
++
++static u32 SGTacticalHealCoverageGrade(enum BattlerId actor, enum Move heal,
++                                       const struct SGTacticalPlan *plan);
++
+ /* The final HP is bounded by both uncapped HP minus total damage and
+  * maxHP minus damage occurring after the heal. Earlier attacks create
+  * room under the HP cap; do not assume that an earlier hit is guaranteed.
+@@ -5492,7 +5622,10 @@
+         u32 reserve = SGTacticalHealingReserve(hp, maxHP, maxHP / 2, incoming, late, next);
+         if (reserve) { *target = partner; return reserve; }
+     }
+-    return 0;
++    u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
++    if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++    if (combo) *target = partner;
++    return combo;
+ }
+ 
+ /* Native Life Dew heals each living recipient independently, quarter HP.
+@@ -5613,7 +5746,13 @@
+      * survival crossover. Do not override a proven rescue grade. */
+     bool32 splitSelf = !self && SGTacticalSplitHeal(actor, actor, move, gBattleMons[actor].maxHP / 4);
+     bool32 splitAlly = !ally && SGTacticalSplitHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
+-    if (!self && !ally && !splitSelf && !splitAlly) return 0;
++    if (!self && !ally && !splitSelf && !splitAlly)
++    {
++        u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
++        if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++        if (combo) *target = actor;
++        return combo;
++    }
+     /* Do not pay for a recipient who cannot survive to receive the move.
+      * Prefer the stronger Heal Pulse for ally-only rescue; prefer Dew if
+      * the caster also needs immediate rescue or both benefit preventively. */
+@@ -5730,6 +5869,11 @@
+      * must cross from unsafe to survivable, or the ordinary gate remains. */
+     bool32 physicalScreen = move == MOVE_REFLECT && effect == EFFECT_REFLECT;
+     bool32 specialScreen = move == MOVE_LIGHT_SCREEN && effect == EFFECT_LIGHT_SCREEN;
++    if (ally && (physicalScreen || specialScreen))
++    {
++        u32 combo = SGTacticalHealScreenGrade(battler, move, FALSE, plan);
++        if (combo) return combo;
++    }
+     bool32 lockedScreen = (physicalScreen || specialScreen) && SGTacticalSemiLocked(foe)
+         && GetMoveCategory(gLockedMoves[foe]) == (physicalScreen ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)
+         && ally && SGTacticalSupportReady(battler, move);
+@@ -6044,6 +6188,77 @@
+     return FALSE;
+ }
+ 
++/* Complement an existing or prospective timely KO rather than assuming
++ * both opponents remain for the entire turn. This does not relax the
++ * healer's or recipient's hard earlier-pressure checks. */
++static u32 SGTacticalHealCoverageGrade(enum BattlerId actor, enum Move heal,
++                                       const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)
++        || !IsBattlerAlive(partner) || !IsBattlerAlive(1) || !IsBattlerAlive(3)
++        || !SGTacticalComboAvailable(actor, heal) || !SGTacticalAllyHealSafe(actor, partner)
++        || gBattleMons[actor].volatiles.healBlock || gBattleMons[partner].volatiles.healBlock) return 0;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        /* Do not assume a switchable, unknown replacement is harmless.
++         * OtherCoverage already checks switch exposure, immunity, PP,
++         * priority, substitutes, and native KO-prevention traits. */
++        if (!SGTacticalOtherCoverage(actor, foe, plan)) continue;
++        enum BattlerId other = foe ^ 2;
++        if (!SGTacticalComboThreatKnown(foe, FALSE) || !SGTacticalComboThreatKnown(other, TRUE)) continue;
++        for (enum BattlerId victim = 0; victim < 4; victim += 2)
++        {
++            u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++            if (!hp || hp >= maxHP || GetActiveGimmick(victim) != GIMMICK_NONE) continue;
++            u32 gain = heal == MOVE_LIFE_DEW ? maxHP / 4 : victim == partner ? maxHP / 2 : 0;
++            if (gain > maxHP - hp) gain = maxHP - hp;
++            if (!gain) continue;
++            enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++            if (SGTacticalEarlyPressureFor(actor, victim, heal, own) >= hp) continue;
++            u32 full = SGTacticalPressure(victim, own);
++            struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim), rest = SGTacticalReadThreat(other, victim);
++            u32 hit = t.physical > t.special ? t.physical : t.special;
++            if (t.known && rest.known && full < 65535 && full >= hp + gain && hit && full >= hit
++                && full - hit >= hp && full - hit < hp + gain)
++                return plan ? 14400 : 8800;
++        }
++    }
++    return 0;
++}
++
++/* A valid control candidate may complement a prior heal receipt. Keep
++ * the ordinary status admission, native accuracy, and full early bounds.
++ * This adds a preference, not a prediction of actual sleep duration. */
++static u32 SGTacticalSleepHealGrade(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                    const struct SGTacticalPlan *plan)
++{
++    if (!plan || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || !IsBattlerAlive(actor ^ 2) || !IsBattlerAlive(foe ^ 2)
++        || GetMoveEffect(move) != EFFECT_NON_VOLATILE_STATUS || GetMoveNonVolatileStatus(move) != MOVE_EFFECT_SLEEP
++        || SGTacticalAccuracy(actor, foe, move) != 100 || SGTacticalRedirectRisk(actor, foe, move)
++        || SGTacticalSwitchExposure(actor, foe, move) >= 30 || SGTacticalChargeExposure(actor, foe, move)
++        || gBattleMons[foe].volatiles.multipleTurns || GetActiveGimmick(foe) != GIMMICK_NONE
++        || GetActiveGimmick(actor) != GIMMICK_NONE || !SGTacticalSupportReady(actor, move)
++        || !SGTacticalBeforeThreats(actor, foe, move) || !SGTacticalComboAvailable(actor ^ 2, plan->move)
++        || !SGTacticalComboThreatKnown(foe, FALSE) || !SGTacticalComboThreatKnown(foe ^ 2, TRUE)) return 0;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        enum Type types[3]; GetBattlerTypes(victim, FALSE, types);
++        u32 hp = gBattleMons[victim].hp, pressure = SGTacticalPressure(victim, types);
++        u32 healed = SGTacticalPriorHealHP(actor, foe, victim, plan, types);
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim), other = SGTacticalReadThreat(foe ^ 2, victim);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        if (healed > hp && t.known && other.known && hit && pressure < 65535
++            && pressure >= healed && pressure >= hit && pressure - hit >= hp && pressure - hit < healed)
++            return 14200;
++    }
++    return 0;
++}
++
+ static u32 SGTacticalJointCoverageBonus(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                                          u32 low, bool32 fakeOut, const struct SGTacticalPlan *plan)
+ {
+@@ -6243,6 +6458,11 @@
+             if ((move == MOVE_FAKE_TEARS || move == MOVE_METAL_SOUND)
+                 && (plan->target != foe || GetMoveCategory(plan->move) != DAMAGE_CATEGORY_SPECIAL)) score = 0;
+         }
++        if (!single && score)
++        {
++            u32 combo = SGTacticalSleepHealGrade(battler, foe, move, plan);
++            if (combo > score) score = combo;
++        }
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (!single && score)
+         {
