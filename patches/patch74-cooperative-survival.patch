@@ -1,0 +1,169 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3139,6 +3139,19 @@
+     u32 power = GetMovePower(move);
+     switch (GetMoveEffect(move))
+     {
++    case EFFECT_RETURN:
++        power = 10u * gBattleMons[actor].friendship / 25u;
++        return power ? power : 1;
++    case EFFECT_FRUSTRATION:
++        power = 10u * (MAX_FRIENDSHIP - gBattleMons[actor].friendship) / 25u;
++        return power ? power : 1;
++    case EFFECT_DOUBLE_POWER_ON_ARG_STATUS:
++        /* Native status-dependent power; conservatively keep the bonus
++         * for a status-removing move even if a substitute might block it. */
++        if (move == MOVE_HEX && SGTacticalTrait(actor, ABILITY_RITUAL)) power = 75;
++        if (((gBattleMons[foe].status1 | (SGTacticalTrait(foe, ABILITY_COMATOSE) ? STATUS1_SLEEP : 0))
++            & GetMoveEffectArg_Status(move)) || SGTacticalTrait(foe, ABILITY_HAUNTED)) power *= 2;
++        return power;
+     case EFFECT_GYRO_BALL:
+     {
+         u32 a = SGTacticalEffectiveSpeed(actor), d = SGTacticalEffectiveSpeed(foe);
+@@ -3390,6 +3403,7 @@
+     {
+     case EFFECT_HIT: case EFFECT_RECOIL: case EFFECT_RECOIL_IF_MISS: case EFFECT_ABSORB:
+     case EFFECT_GYRO_BALL: case EFFECT_ELECTRO_BALL:
++    case EFFECT_RETURN: case EFFECT_FRUSTRATION: case EFFECT_DOUBLE_POWER_ON_ARG_STATUS:
+         return TRUE;
+     default: return FALSE;
+     }
+@@ -4949,6 +4963,40 @@
+     return chargeThreat && before >= hp && after < hp;
+ }
+ 
++/* Slow screen setters can prepare the next turn even if their screen
++ * cannot reduce earlier damage now. Count this turn at full pressure, then
++ * discount the next-turn matching category only, and require crossover. */
++static bool32 SGTacticalScreenNextReserve(enum BattlerId victim, bool32 physical)
++{
++    if (!IsBattlerAlive(victim) || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++    u32 hp = gBattleMons[victim].hp, now = SGTacticalPressure(victim, own);
++    if (!hp || now >= hp || now >= 65535) return FALSE;
++    u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++    if (pending < due || now < due) return FALSE;
++    u32 fixed = SGTacticalConfusionPressure(victim) + SGTacticalResidualCost(victim) + pending - due;
++    if (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) fixed += gBattleMons[victim].maxHP / 16 + 1;
++    u32 before = fixed, after = fixed;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        if (SGTacticalScreenBreaker(foe)) return FALSE;
++        struct SGTacticalThreat t = SGTacticalReadThreatAt(foe, victim, FALSE, TRUE);
++        if (!t.known) return FALSE;
++        before += t.physical > t.special ? t.physical : t.special;
++        if (!SGTacticalTrait(foe, ABILITY_INFILTRATOR) && !SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++            && !SGTacticalTrait(foe, ABILITY_TIDAL_DEITY))
++        {
++            if (physical) t.physical = uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.physical);
++            else t.special = uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.special);
++        }
++        after += t.physical > t.special ? t.physical : t.special;
++    }
++    return before >= hp - now && after < hp - now && before - after >= (gBattleMons[victim].maxHP + 15u) / 16;
++}
++
+ static bool32 SGTacticalScreenRescue(enum BattlerId actor, enum BattlerId victim, bool32 physical)
+ {
+     return SGTacticalScreenForecast(actor, victim, physical, FALSE);
+@@ -5404,6 +5452,62 @@
+     return 0;
+ }
+ 
++/* A second enemy may target the other ally. Preserve the worst spread
++ * alternative against the wounded recipient and require an actual PP-backed
++ * selected attack against the other ally. This is only a conditional
++ * preference: the full-focus estimate remains the authoritative hard bound. */
++static bool32 SGTacticalSplitHeal(enum BattlerId actor, enum BattlerId victim, enum Move move, u32 amount)
++{
++    enum BattlerId partner = victim ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor) || !IsBattlerAlive(victim) || !IsBattlerAlive(partner)
++        || !IsBattlerAlive(1) || !IsBattlerAlive(3) || !amount
++        || gBattleMons[victim].volatiles.healBlock || gFieldStatuses & STATUS_FIELD_TRICK_ROOM) return FALSE;
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp * 2 > maxHP || !gBattleMons[partner].hp) return FALSE;
++    u32 healed = hp + amount;
++    if (healed > maxHP) healed = maxHP;
++    enum Type own[3], ally[3];
++    GetBattlerTypes(victim, FALSE, own); GetBattlerTypes(partner, FALSE, ally);
++    u32 full = SGTacticalPressure(victim, own), allyFull = SGTacticalPressure(partner, ally);
++    if (full >= 65535 || allyFull >= 65535 || full < healed
++        || SGTacticalEarlyPressureFor(actor, victim, move, own) >= hp) return FALSE;
++    /* Do not assume an earlier enemy hit creates extra healing room. */
++    u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalResidualCost(victim) + SGTacticalConfusionPressure(victim);
++    if (fixed >= hp) return FALSE;
++    for (enum BattlerId other = 1; other < 4; other += 2)
++    {
++        enum Type types[3]; GetBattlerTypes(other, FALSE, types);
++        struct SGTacticalThreat threat = SGTacticalReadThreat(other ^ 2, victim);
++        if (!threat.known) continue;
++        u32 hit = threat.physical > threat.special ? threat.physical : threat.special;
++        u32 spread = 0, directed = 0;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[other].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(other, i) || !SGTacticalThreatMove(other, m, FALSE)) continue;
++            if (GetBattlerMoveTargetType(other, m) == TARGET_SELECTED)
++            {
++                u32 damage = SGTacticalDamage(other, partner, m, types, ally);
++                if (damage > directed) directed = damage;
++            }
++            else
++            {
++                u32 damage = SGTacticalDamage(other, victim, m, types, own);
++                if (damage > spread) spread = damage;
++            }
++        }
++        /* Spread damage stays counted. A split is only credited when it
++         * changes the wounded recipient's outcome, with a credible other
++         * target that can withstand its own full modeled pressure. */
++        u32 split = fixed + hit + spread;
++        if (directed && directed >= (gBattleMons[partner].maxHP + 7u) / 8
++            && allyFull < gBattleMons[partner].hp && split >= hp && split < healed)
++            return TRUE;
++    }
++    return FALSE;
++}
++
+ static u32 SGTacticalLifeDew(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                               const struct SGTacticalPlan *plan, u8 *target)
+ {
+@@ -5432,7 +5536,11 @@
+         }
+     }
+     u32 self = SGTacticalDewRescue(actor, actor), ally = SGTacticalDewRescue(actor, partner);
+-    if (!self && !ally) return 0;
++    /* Conditional split-target rescue is weaker than the existing full-focus
++     * survival crossover. Do not override a proven rescue grade. */
++    bool32 splitSelf = !self && SGTacticalSplitHeal(actor, actor, move, gBattleMons[actor].maxHP / 4);
++    bool32 splitAlly = !ally && SGTacticalSplitHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
++    if (!self && !ally && !splitSelf && !splitAlly) return 0;
+     /* Do not pay for a recipient who cannot survive to receive the move.
+      * Prefer the stronger Heal Pulse for ally-only rescue; prefer Dew if
+      * the caster also needs immediate rescue or both benefit preventively. */
+@@ -5440,6 +5548,7 @@
+     if (self == 2) return ally ? 15800 : 15700;
+     if (ally == 2) return self ? 15800 : 15400;
+     if (self == 1 || ally == 1) return self && ally ? 12400 : 11900;
++    if (splitSelf || splitAlly) return (splitSelf && ally) || (splitAlly && self) ? 14500 : splitSelf ? 13500 : 12800;
+     return self && ally ? 10500 : 6200;
+ }
+ 
+@@ -5575,6 +5684,13 @@
+         && !(plan && plan->move == move) && SGTacticalSupportReady(battler, move)
+         && (SGTacticalChargeScreen(battler, battler, physicalScreen)
+             || SGTacticalChargeScreen(battler, partner, physicalScreen))) return 10800;
++    if (ally && (physicalScreen || specialScreen) && (direct || teamSupport)
++        && incoming < hp && direct < foeHP && partnerHit < foeHP
++        && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
++        && !(plan && plan->move == move) && SGTacticalSupportReady(battler, move)
++        && !(gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++        && (SGTacticalScreenNextReserve(battler, physicalScreen)
++            || SGTacticalScreenNextReserve(partner, physicalScreen))) return 10400;
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE)
+     {
+         u32 boostedPressure = SGTacticalBoostedGyroPressure(battler, info->monTypes, incoming);
