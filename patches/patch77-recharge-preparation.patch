@@ -1,0 +1,132 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5431,6 +5431,86 @@
+     return TRUE;
+ }
+ 
++/* Patch77: only an observed, expiring recharge on every active foe
++ * grants this preparation window. A switch or an unmodeled action can
++ * invalidate it; all credit is a ranking preference, not a safe-turn gate.
++ * Read all PP-backed alternatives for the next action (including an
++ * expiring disable/encore), retain fixed pressure and never write state. */
++static bool32 SGTacticalRechargeWindow(enum BattlerId actor)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)
++        || !IsBattlerAlive(actor) || !IsBattlerAlive(actor ^ 2)
++        || !IsBattlerAlive(1) || !IsBattlerAlive(3)) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (GetActiveGimmick(i) != GIMMICK_NONE || SGTacticalTrait(i, ABILITY_TIME_SPIRAL)
++            || gBattleMons[i].volatiles.multipleTurns
++            || (IsOnPlayerSide(i) ? gBattleMons[i].volatiles.rechargeTimer != 0
++                                  : gBattleMons[i].volatiles.rechargeTimer != 1)) return FALSE;
++    return TRUE;
++}
++
++static bool32 SGTacticalRechargeForecast(enum BattlerId victim, enum Move screen, u32 *fixed, u32 hits[2], u32 reduced[2])
++{
++    enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++    u32 hp = gBattleMons[victim].hp, now = SGTacticalPressure(victim, own);
++    u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++    if (!hp || now >= hp || now >= 65535 || now < due || pending < due
++        || SGTacticalConfusionHit(victim)) return FALSE;
++    *fixed = now + SGTacticalResidualCost(victim) + pending - due;
++    if (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) *fixed += gBattleMons[victim].maxHP / 16 + 1;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        enum Type types[3]; GetBattlerTypes(foe, FALSE, types);
++        u32 j = foe / 2; hits[j] = reduced[j] = 0;
++        bool32 bypass = SGTacticalTrait(foe, ABILITY_INFILTRATOR) || SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++            || SGTacticalTrait(foe, ABILITY_TIDAL_DEITY);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!gBattleMons[foe].pp[i] || m <= MOVE_NONE || m >= MOVES_COUNT) continue;
++            if (screen != MOVE_NONE)
++            {
++                if (GetMoveEffect(m) == EFFECT_DEFOG) return FALSE;
++                for (u32 k = 0; k < GetMoveAdditionalEffectCount(m); k++)
++                    if (GetMoveAdditionalEffectById(m, k)->moveEffect == MOVE_EFFECT_BREAK_SCREEN) return FALSE;
++            }
++            if (GetMoveEffect(m) == EFFECT_SNATCH) return FALSE;
++            if (IsBattleMoveStatus(m)) continue;
++            if (GetMoveEffect(m) == EFFECT_POWER_BASED_ON_TARGET_HP || !SGTacticalThreatMove(foe, m, TRUE)) return FALSE;
++            u32 hit = SGTacticalDamage(foe, victim, m, types, own);
++            if (hit > hits[j]) hits[j] = hit;
++            if (screen != MOVE_NONE && !bypass && hit
++                && GetMoveCategory(m) == (screen == MOVE_REFLECT ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL))
++                hit = (hit * 2 + 2) / 3 + 1;
++            if (hit > reduced[j]) reduced[j] = hit;
++        }
++    }
++    return TRUE;
++}
++
++static u32 SGTacticalRechargeHeal(enum BattlerId actor, enum BattlerId victim, enum Move heal, u32 gain)
++{
++    if (!SGTacticalRechargeWindow(actor) || !SGTacticalComboAvailable(actor, heal)
++        || !SGTacticalAllyHealSafe(actor, actor ^ 2) || gBattleMons[victim].volatiles.healBlock) return 0;
++    u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp >= maxHP || hp * 2 > maxHP || !gain) return 0;
++    if (gain > maxHP - hp) gain = maxHP - hp;
++    if (gain < (maxHP + 7) / 8) return 0;
++    u32 fixed, hits[2], reduced[2];
++    if (!SGTacticalRechargeForecast(victim, MOVE_NONE, &fixed, hits, reduced) || fixed >= hp) return 0;
++    u32 full = fixed + hits[0] + hits[1], healed = hp + gain;
++    if (full < hp) return 0;
++    /* Full crossover, or both threats independently dangerous and a
++     * meaningful reserve against at least one. The latter is conditional
++     * on targeting/removal; it is not a full-focus survival claim. */
++    if (full < healed) return 18000;
++    if (fixed + hits[0] >= hp && fixed + hits[1] >= hp
++        && (fixed + hits[0] < healed || fixed + hits[1] < healed)) return 20500;
++    return 12500;
++}
++
+ static bool32 SGTacticalComboScreenHeal(enum BattlerId healer, enum Move heal,
+                                       enum BattlerId setter, enum Move screen, enum BattlerId victim)
+ {
+@@ -5463,6 +5543,13 @@
+     if (gain > maxHP - hp) gain = maxHP - hp;
+     if (!gain) return FALSE;
+     enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++    if (SGTacticalRechargeWindow(healer))
++    {
++        u32 fixed, hits[2], reduced[2];
++        if (!SGTacticalRechargeForecast(victim, screen, &fixed, hits, reduced) || fixed >= hp) return FALSE;
++        u32 fullNext = fixed + hits[0] + hits[1], screened = fixed + reduced[0] + reduced[1];
++        return fullNext >= hp + gain && screened >= hp && screened < hp + gain && screened < fullNext;
++    }
+     u32 full = SGTacticalPressure(victim, own);
+     if (full >= 65535 || full < hp + gain
+         || SGTacticalEarlyPressureFor(healer, victim, heal, own) >= hp) return FALSE;
+@@ -5624,6 +5711,8 @@
+     }
+     u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+     if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++    u32 opportunity = SGTacticalRechargeHeal(actor, partner, move, maxHP / 2);
++    if (opportunity > combo) combo = opportunity;
+     if (combo) *target = partner;
+     return combo;
+ }
+@@ -5750,6 +5839,10 @@
+     {
+         u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+         if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++        u32 opportunity = SGTacticalRechargeHeal(actor, actor, move, gBattleMons[actor].maxHP / 4);
++        u32 otherOpportunity = SGTacticalRechargeHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
++        if (otherOpportunity > opportunity) opportunity = otherOpportunity;
++        if (opportunity > combo) combo = opportunity;
+         if (combo) *target = actor;
+         return combo;
+     }
+@@ -5843,6 +5936,8 @@
+             if (two >= hp && two < healed && SGTacticalEarlyPressure(battler, move, info->monTypes) < hp)
+                 return 12000;
+         }
++        u32 opportunity = SGTacticalRechargeHeal(battler, battler, move, healAmount);
++        if (opportunity && preventiveTypesKnown) return opportunity;
+         if (hp * 100 > maxHP * 45 || !incoming || incoming >= hp || incoming >= healAmount) return 0;
+         return incoming * 2 >= hp && direct < foeHP && incoming * 2 < hp + healAmount ? 11000 : 9000;
+     }
