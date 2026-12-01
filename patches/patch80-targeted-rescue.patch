@@ -1,0 +1,45 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5747,6 +5747,8 @@
+     return 3000 + gain * 10000 / maxHP + incoming * 2000 / hp;
+ }
+ 
++static bool32 SGTacticalSplitHeal(enum BattlerId actor, enum BattlerId victim, enum Move move, u32 amount);
++
+ static u32 SGTacticalAllyHeal(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                              const struct SGTacticalPlan *plan, u8 *target)
+ {
+@@ -5779,6 +5781,7 @@
+         *target = partner;
+         return 15600;
+     }
++    u32 preventive = 0;
+     u32 due = SGTacticalPendingDamage(partner), pending = SGTacticalPendingDamageWithin(partner, 2);
+     if (incoming < hp && incoming >= due && pending >= due)
+     {
+@@ -5789,16 +5792,22 @@
+         u32 afterCap = late + next + (pending - due) + extra;
+         if (two >= hp && two < healed && afterCap < maxHP)
+         {
+-            *target = partner;
+-            return 12200;
++            preventive = 12200;
+         }
+         u32 reserve = SGTacticalHealingReserve(hp, maxHP, maxHP / 2, incoming, late, next);
+-        if (reserve) { *target = partner; return reserve; }
++        if (reserve > preventive) preventive = reserve;
+     }
++    /* Patch80: use the same conditional split-target model as Life Dew.
++     * The stronger targeted heal may rescue an ally when a quarter-HP
++     * heal cannot. Full focus remains lethal in this case: never label
++     * this conditional preference as a guaranteed rescue. */
++    if (SGTacticalSplitHeal(actor, partner, move, maxHP / 2) && preventive < 13600)
++        preventive = 13600;
+     u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+     if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
+     u32 opportunity = SGTacticalRechargeHeal(actor, partner, move, maxHP / 2);
+     if (opportunity > combo) combo = opportunity;
++    if (preventive > combo) combo = preventive;
+     if (combo) *target = partner;
+     return combo;
+ }
