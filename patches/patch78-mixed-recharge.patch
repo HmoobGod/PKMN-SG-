@@ -1,0 +1,169 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5451,6 +5451,30 @@
+     return TRUE;
+ }
+ 
++/* Patch78: partial recharge is an opportunity, not a free turn. Keep
++ * the active opponent's full current pressure and all next-turn options. */
++static bool32 SGTacticalMixedRechargeWindow(enum BattlerId actor)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)) return FALSE;
++    u32 recharging = 0;
++    for (enum BattlerId i = 0; i < 4; i++)
++    {
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL) || gBattleMons[i].volatiles.multipleTurns) return FALSE;
++        u32 timer = gBattleMons[i].volatiles.rechargeTimer;
++        if (IsOnPlayerSide(i) ? timer != 0 : timer > 1) return FALSE;
++        if (timer) recharging++;
++    }
++    return recharging == 1 && SGTacticalComboThreatKnown(1, TRUE) && SGTacticalComboThreatKnown(3, TRUE);
++}
++
++static bool32 SGTacticalPreparationWindow(enum BattlerId actor)
++{
++    return SGTacticalRechargeWindow(actor) || SGTacticalMixedRechargeWindow(actor);
++}
++
+ static bool32 SGTacticalRechargeForecast(enum BattlerId victim, enum Move screen, u32 *fixed, u32 hits[2], u32 reduced[2])
+ {
+     enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
+@@ -5492,7 +5516,8 @@
+ 
+ static u32 SGTacticalRechargeHeal(enum BattlerId actor, enum BattlerId victim, enum Move heal, u32 gain)
+ {
+-    if (!SGTacticalRechargeWindow(actor) || !SGTacticalComboAvailable(actor, heal)
++    bool32 mixed = SGTacticalMixedRechargeWindow(actor);
++    if ((!mixed && !SGTacticalRechargeWindow(actor)) || !SGTacticalComboAvailable(actor, heal)
+         || !SGTacticalAllyHealSafe(actor, actor ^ 2) || gBattleMons[victim].volatiles.healBlock) return 0;
+     u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
+     if (!hp || hp >= maxHP || hp * 2 > maxHP || !gain) return 0;
+@@ -5502,6 +5527,17 @@
+     if (!SGTacticalRechargeForecast(victim, MOVE_NONE, &fixed, hits, reduced) || fixed >= hp) return 0;
+     u32 full = fixed + hits[0] + hits[1], healed = hp + gain;
+     if (full < hp) return 0;
++    if (mixed)
++    {
++        enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
++        /* No future credit if the caster cannot withstand present pressure.
++         * Keep the existing immediate healing rescue path independent. */
++        if (SGTacticalPressure(actor, own) >= gBattleMons[actor].hp) return 0;
++        if (full < healed) return 13200;
++        if (fixed + hits[0] >= hp && fixed + hits[1] >= hp
++            && (fixed + hits[0] < healed || fixed + hits[1] < healed)) return 11800;
++        return 0;
++    }
+     /* Full crossover, or both threats independently dangerous and a
+      * meaningful reserve against at least one. The latter is conditional
+      * on targeting/removal; it is not a full-focus survival claim. */
+@@ -5511,6 +5547,20 @@
+     return 12500;
+ }
+ 
++static bool32 SGTacticalMixedScreenReserve(enum BattlerId actor, enum Move screen, enum BattlerId victim)
++{
++    if (!SGTacticalMixedRechargeWindow(actor) || !SGTacticalComboAvailable(actor, screen)
++        || GetMoveTarget(screen) != TARGET_USER || GetBattlerMoveTargetType(actor, screen) != TARGET_USER
++        || (screen != MOVE_REFLECT && screen != MOVE_LIGHT_SCREEN)
++        || (screen == MOVE_REFLECT ? GetMoveEffect(screen) != EFFECT_REFLECT : GetMoveEffect(screen) != EFFECT_LIGHT_SCREEN)
++        || gSideStatuses[GetBattlerSide(actor)] & (SIDE_STATUS_AURORA_VEIL | (screen == MOVE_REFLECT ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN))) return FALSE;
++    enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
++    if (SGTacticalPressure(actor, own) >= gBattleMons[actor].hp) return FALSE;
++    u32 fixed, hits[2], reduced[2], hp = gBattleMons[victim].hp;
++    if (!SGTacticalRechargeForecast(victim, screen, &fixed, hits, reduced) || fixed >= hp) return FALSE;
++    return fixed + hits[0] + hits[1] >= hp && fixed + reduced[0] + reduced[1] < hp;
++}
++
+ static bool32 SGTacticalComboScreenHeal(enum BattlerId healer, enum Move heal,
+                                       enum BattlerId setter, enum Move screen, enum BattlerId victim)
+ {
+@@ -5543,12 +5593,19 @@
+     if (gain > maxHP - hp) gain = maxHP - hp;
+     if (!gain) return FALSE;
+     enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
+-    if (SGTacticalRechargeWindow(healer))
++    bool32 dualRecharge = SGTacticalRechargeWindow(healer);
++    if (dualRecharge || SGTacticalMixedRechargeWindow(healer))
+     {
++        enum Type ht[3], st[3]; GetBattlerTypes(healer, FALSE, ht); GetBattlerTypes(setter, FALSE, st);
+         u32 fixed, hits[2], reduced[2];
+-        if (!SGTacticalRechargeForecast(victim, screen, &fixed, hits, reduced) || fixed >= hp) return FALSE;
+-        u32 fullNext = fixed + hits[0] + hits[1], screened = fixed + reduced[0] + reduced[1];
+-        return fullNext >= hp + gain && screened >= hp && screened < hp + gain && screened < fullNext;
++        if ((dualRecharge || (SGTacticalPressure(healer, ht) < gBattleMons[healer].hp
++                && SGTacticalPressure(setter, st) < gBattleMons[setter].hp))
++            && SGTacticalRechargeForecast(victim, screen, &fixed, hits, reduced) && fixed < hp)
++        {
++            u32 fullNext = fixed + hits[0] + hits[1], screened = fixed + reduced[0] + reduced[1];
++            if (fullNext >= hp + gain && screened >= hp && screened < hp + gain && screened < fullNext) return TRUE;
++        }
++        if (dualRecharge) return FALSE;
+     }
+     u32 full = SGTacticalPressure(victim, own);
+     if (full >= 65535 || full < hp + gain
+@@ -5968,6 +6025,9 @@
+     {
+         u32 combo = SGTacticalHealScreenGrade(battler, move, FALSE, plan);
+         if (combo) return combo;
++        if (direct < foeHP && partnerHit < foeHP && !(plan && plan->move == move)
++            && (SGTacticalMixedScreenReserve(battler, move, battler)
++                || SGTacticalMixedScreenReserve(battler, move, partner))) return 11200;
+     }
+     bool32 lockedScreen = (physicalScreen || specialScreen) && SGTacticalSemiLocked(foe)
+         && GetMoveCategory(gLockedMoves[foe]) == (physicalScreen ? DAMAGE_CATEGORY_PHYSICAL : DAMAGE_CATEGORY_SPECIAL)
+@@ -6186,6 +6246,9 @@
+     return hp + gain < maxHP ? hp + gain : maxHP;
+ }
+ 
++static bool32 SGTacticalPreparationKOHeal(enum BattlerId actor, enum BattlerId foe,
++                                        enum BattlerId victim, u32 gain);
++
+ static u32 SGTacticalTeamRescueBonus(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                                     u32 low, bool32 fakeOut, const struct SGTacticalPlan *plan)
+ {
+@@ -6226,6 +6289,12 @@
+                     bonus += 4000; /* conditional combined prevention, not a guaranteed rescue */
+             }
+         }
++        else if (ko && !partnerHit && plan && !SGTacticalRedirectRisk(actor, foe, move)
++            && SGTacticalSwitchExposure(actor, foe, move) < 30 && SGTacticalOffenseDropExposure(actor, move) < 15)
++        {
++            u32 healed = SGTacticalPriorHealHP(actor, foe, victim, plan, types);
++            if (healed > hp && SGTacticalPreparationKOHeal(actor, foe, victim, healed - hp)) bonus += 4000;
++        }
+     }
+     return bonus;
+ }
+@@ -6283,6 +6352,19 @@
+     return FALSE;
+ }
+ 
++/* No future subtraction if an unknown replacement could enter. Even with
++ * no reserves, retain the defeated foe's entire modeled current damage. */
++static bool32 SGTacticalPreparationKOHeal(enum BattlerId actor, enum BattlerId foe,
++                                        enum BattlerId victim, u32 gain)
++{
++    if (!SGTacticalPreparationWindow(actor) || CountUsablePartyMons(foe) > 0 || !gain) return FALSE;
++    u32 fixed, hits[2], reduced[2], hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++    if (!hp || hp >= maxHP || !SGTacticalRechargeForecast(victim, MOVE_NONE, &fixed, hits, reduced) || fixed >= hp) return FALSE;
++    if (gain > maxHP - hp) gain = maxHP - hp;
++    u32 full = fixed + hits[0] + hits[1], remaining = fixed + hits[(foe ^ 2) / 2];
++    return hits[foe / 2] && full >= hp + gain && remaining >= hp && remaining < hp + gain;
++}
++
+ /* Complement an existing or prospective timely KO rather than assuming
+  * both opponents remain for the entire turn. This does not relax the
+  * healer's or recipient's hard earlier-pressure checks. */
+@@ -6319,6 +6401,9 @@
+             if (t.known && rest.known && full < 65535 && full >= hp + gain && hit && full >= hit
+                 && full - hit >= hp && full - hit < hp + gain)
+                 return plan ? 14400 : 8800;
++            enum Type caster[3]; GetBattlerTypes(actor, FALSE, caster);
++            if (SGTacticalPressure(actor, caster) < gBattleMons[actor].hp
++                && SGTacticalPreparationKOHeal(actor, foe, victim, gain)) return plan ? 13600 : 8200;
+         }
+     }
+     return 0;
