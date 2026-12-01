@@ -1,0 +1,119 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4896,6 +4896,59 @@
+     return 2 * (before - due) + pending + extra >= hp && 2 * (after - due) + pending + extra < hp;
+ }
+ 
++/* A charge can make the next turn lethal even when its initial turn is
++ * harmless. Keep all current damage and both turns of fixed pressure;
++ * discount only the next-turn screen-covered category. An actual screen
++ * breaking option or unknown type state invalidates this rescue credit. */
++static bool32 SGTacticalChargeScreen(enum BattlerId actor, enum BattlerId victim, bool32 physical)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsBattlerAlive(actor) || !IsBattlerAlive(victim)
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(victim) != GIMMICK_NONE
++        || SGTacticalConfusionHit(actor) || (gBattleMons[actor].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS))) return FALSE;
++    for (u32 i = 0; i < 4; i++)
++        if (IsBattlerAlive(i) && SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return FALSE;
++    enum Type own[3];
++    GetBattlerTypes(victim, FALSE, own);
++    u32 hp = gBattleMons[victim].hp, current = SGTacticalPressure(victim, own);
++    u32 due = SGTacticalPendingDamage(victim), pending = SGTacticalPendingDamageWithin(victim, 2);
++    if (!hp || current >= hp || current >= 65535 || current < due || pending < due) return FALSE;
++    u32 before = current - due + pending + SGTacticalResidualCost(victim) + SGTacticalConfusionPressure(victim);
++    if (gBattleMons[victim].status1 & STATUS1_TOXIC_POISON) before += gBattleMons[victim].maxHP / 16 + 1;
++    u32 after = before;
++    bool32 chargeThreat = FALSE;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (!IsBattlerAlive(foe)) continue;
++        if (SGTacticalScreenBreaker(foe)) return FALSE;
++        enum Type enemy[3]; GetBattlerTypes(foe, FALSE, enemy);
++        struct SGTacticalThreat t = SGTacticalReadThreatAt(foe, victim, FALSE, TRUE);
++        if (!t.known) return FALSE;
++        bool32 bypass = SGTacticalTrait(foe, ABILITY_INFILTRATOR) || SGTacticalTrait(foe, ABILITY_VOIDTOUCH)
++            || SGTacticalTrait(foe, ABILITY_TIDAL_DEITY);
++        if (!gBattleMons[foe].volatiles.multipleTurns && !gBattleMons[foe].volatiles.rechargeTimer)
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || !SGTacticalChargeEffect(m)
++                || SGTacticalChargeReady(foe, m) || !SGTacticalThreatMove(foe, m, TRUE)) continue;
++            u32 hit = SGTacticalDamage(foe, victim, m, enemy, own);
++            if (GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL)
++            { if (hit > t.physical) t.physical = hit; if (physical && hit && !bypass) chargeThreat = TRUE; }
++            else if (GetMoveCategory(m) == DAMAGE_CATEGORY_SPECIAL)
++            { if (hit > t.special) t.special = hit; if (!physical && hit && !bypass) chargeThreat = TRUE; }
++        }
++        before += t.physical > t.special ? t.physical : t.special;
++        if (!bypass)
++        {
++            if (physical) t.physical = (t.physical * 2 + 2) / 3;
++            else t.special = (t.special * 2 + 2) / 3;
++        }
++        after += t.physical > t.special ? t.physical : t.special;
++    }
++    return chargeThreat && before >= hp && after < hp;
++}
++
+ static bool32 SGTacticalScreenRescue(enum BattlerId actor, enum BattlerId victim, bool32 physical)
+ {
+     return SGTacticalScreenForecast(actor, victim, physical, FALSE);
+@@ -5137,6 +5190,32 @@
+ /* Tailwind's native multiplication occurs before paralysis and Swamp
+  * division; using a scaled final speed can lose integer rounding. Check
+  * each living ally, including pending and residual damage, independently. */
++/* Avoid crediting a speed buff that would move the ally's already
++ * selected ordinary attack ahead of an otherwise earlier charge return.
++ * This is a conservative preference veto, not a claim of native order. */
++static bool32 SGTacticalWindReceiptSafe(enum BattlerId actor, const struct SGTacticalPlan *plan)
++{
++    if (!plan || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4) return TRUE;
++    enum BattlerId partner = actor ^ 2, foe = plan->target;
++    enum Move m = plan->move;
++    if (foe >= 4 || IsOnPlayerSide(foe) || !IsBattlerAlive(foe) || !IsBattlerAlive(partner)
++        || m <= MOVE_NONE || m >= MOVES_COUNT || IsBattleMoveStatus(m)
++        || GetBattlerMoveTargetType(partner, m) != TARGET_SELECTED || !SGTacticalSemiLocked(foe)) return TRUE;
++    enum Move locked = gLockedMoves[foe];
++    if (GetMovePriority(m) != GetMovePriority(locked) || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM)
++        || SGTacticalRecoveryEarly(actor, partner, MOVE_TAILWIND, m)) return TRUE;
++    if (gBattleMons[partner].volatiles.battlerWithSureHit == foe + 1
++        || SGTacticalTrait(partner, ABILITY_NO_GUARD) || SGTacticalTrait(foe, ABILITY_NO_GUARD)
++        || CanMoveSkipAccuracyCheck(partner, m)) return TRUE;
++    enum SemiInvulnerableState state = gBattleMons[foe].volatiles.semiInvulnerable;
++    if ((state == STATE_UNDERGROUND && MoveDamagesUnderground(m))
++        || (state == STATE_UNDERWATER && MoveDamagesUnderWater(m))
++        || (state == STATE_ON_AIR && (MoveDamagesAirborne(m) || MoveDamagesAirborneDoubleDamage(m)))) return TRUE;
++    u32 speed = SGTacticalEffectiveSpeed(partner), other = SGTacticalEffectiveSpeed(foe);
++    u32 boosted = SGTacticalEffectiveSpeedWithWind(partner, gBattleMons[partner].statStages[STAT_SPEED], TRUE);
++    return !speed || !other || speed >= other || boosted <= other;
++}
++
+ static bool32 SGTacticalTailwindSafe(enum BattlerId actor)
+ {
+     for (enum BattlerId victim = 0; victim < gBattlersCount && victim < 4; victim += 2)
+@@ -5488,6 +5567,14 @@
+             && (SGTacticalScreenForecast(battler, battler, physicalScreen, TRUE)
+                 || SGTacticalScreenForecast(battler, partner, physicalScreen, TRUE))) return 11000;
+     }
++    /* No immediate damaging option is required for this charge-specific
++     * preparation: the partner can act while the screen is established. */
++    if (ally && (physicalScreen || specialScreen) && (direct || teamSupport)
++        && incoming < hp && direct < foeHP && partnerHit < foeHP
++        && !(side & (SIDE_STATUS_AURORA_VEIL | (physicalScreen ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
++        && !(plan && plan->move == move) && SGTacticalSupportReady(battler, move)
++        && (SGTacticalChargeScreen(battler, battler, physicalScreen)
++            || SGTacticalChargeScreen(battler, partner, physicalScreen))) return 10800;
+     if (move == MOVE_DRAGON_DANCE && effect == EFFECT_DRAGON_DANCE)
+     {
+         u32 boostedPressure = SGTacticalBoostedGyroPressure(battler, info->monTypes, incoming);
+@@ -5544,7 +5631,7 @@
+     if (move == MOVE_TAILWIND && effect == EFFECT_TAILWIND)
+     {
+         if ((doubles && !ally) || (side & SIDE_STATUS_TAILWIND) || (plan && plan->move == MOVE_TAILWIND)
+-            || !SGTacticalTailwindSafe(battler)) return 0;
++            || !SGTacticalTailwindSafe(battler) || !SGTacticalWindReceiptSafe(battler, plan)) return 0;
+         /* A team speed buff can matter against the other living enemy,
+          * even when the current scoring target is already slower. Keep
+          * the existing setup gate and avoid assuming priority is beaten. */
