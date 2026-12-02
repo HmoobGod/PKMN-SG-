@@ -1,0 +1,43 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2609,6 +2609,40 @@
+                 || GetMonData(&gPlayerParty[gBattlerPartyIndexes[i]], MON_DATA_HP) != 0)
+                 return FALSE;
+     }
++    /* Patch95: the native end-turn burn script routes the faint message
++     * through the burned owned victim itself. A prior delayed hit may leave
++     * gCurrentMove stale; the actual end-turn event, status, and faint
++     * printer are authoritative. Admit no selection or replacement input. */
++    if (gBattleMainFunc == RunBattleScriptCommands_PopCallbacksStack
++        && gBattleStruct->eventState.endTurn == ENDTURN_BURN
++        && gBattlerAttacker == fainted)
++    {
++        extern const u8 BattleScript_SGOwnedFaintNotice[];
++        extern const u8 BattleScript_DoStatusTurnDmg[];
++        const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
++        /* Native tryfaintmon BS_ATTACKER pushes checkteamslost at +20 in
++         * DoStatusTurnDmg. gBattlerTarget may still name a previous foe. */
++        if (stack == NULL || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)
++            || stack->ptr[stack->size - 1] != BattleScript_DoStatusTurnDmg + 20
++            || gAbsentBattlerFlags != 0 || !IsBattlerAlive(fainted ^ 2)
++            || !(gBattleMons[fainted].status1 & STATUS1_BURN)
++            || !gBattleTurnCounter || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
++            || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++            || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++            || gBattleScripting.battler != fainted
++            || gBattleControllerExecFlags != (1u << fainted) || gBattleCommunication[MSG_DISPLAY] != 1
++            || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.newAndRepeatedKeys || gMain.heldKeys || gMain.newKeys)
++            return FALSE;
++        for (u32 i = 0; i < 4; i++)
++            if (gBattlerPartyIndexes[i] >= PARTY_SIZE || GetActiveGimmick(i) != GIMMICK_NONE
++                || ((i & 1) ? IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])
++                    : gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]))
++                return FALSE;
++        const u8 *buffer = gBattleResources->bufferA[fainted];
++        return GetMonData(&gPlayerParty[gBattlerPartyIndexes[fainted]], MON_DATA_HP) == 0
++            && buffer[0] == CONTROLLER_PRINTSTRING
++            && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++    }
+     /* Residual end-turn faint script: the printer actor is the opposing
+      * source slot, not the owned victim. Only exact native Future Sight
+      * provenance may substitute for the old live-source witness. */
