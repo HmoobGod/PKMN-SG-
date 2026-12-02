@@ -1,0 +1,113 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4868,6 +4868,102 @@
+     return score;
+ }
+ 
++/* Patch83: compare the marginal suppression of a second offensive debuff
++ * after a receipt-backed, earlier partner drop. Do not grant a survival
++ * guarantee: both actions can fail or the enemy can switch. A second drop
++ * that lowers either ally's worst modeled hit retains its full preference. */
++static void SGTacticalDropSteps(enum Move move, int *atk, int *spa)
++{
++    *atk = *spa = 0;
++    enum BattleMoveEffects e = GetMoveEffect(move);
++    if ((move == MOVE_CHARM || move == MOVE_FEATHER_DANCE) && e == EFFECT_ATTACK_DOWN_2) *atk = 2;
++    else if ((move == MOVE_BABY_DOLL_EYES || move == MOVE_PLAY_NICE) && e == EFFECT_ATTACK_DOWN) *atk = 1;
++    else if (move == MOVE_CONFIDE && e == EFFECT_SPECIAL_ATTACK_DOWN) *spa = 1;
++    else if (move == MOVE_EERIE_IMPULSE && e == EFFECT_SPECIAL_ATTACK_DOWN_2) *spa = 2;
++    else if ((move == MOVE_NOBLE_ROAR || move == MOVE_TEARFUL_LOOK) && e == EFFECT_NOBLE_ROAR) *atk = *spa = 1;
++}
++
++static bool32 SGTacticalRedundantDrop(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                     const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !plan || plan->target != foe
++        || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe) || !IsBattlerAlive(actor)
++        || !IsBattlerAlive(partner) || !IsBattlerAlive(foe) || !IsBattlerAlive(foe ^ 2)
++        || move <= MOVE_NONE || move >= MOVES_COUNT || plan->move <= MOVE_NONE || plan->move >= MOVES_COUNT)
++        return FALSE;
++    int a, s, pa, ps;
++    SGTacticalDropSteps(move, &a, &s);
++    SGTacticalDropSteps(plan->move, &pa, &ps);
++    if (!(a || s) || !(pa || ps) || !((a && pa) || (s && ps))) return FALSE;
++    if (GetBattlerMoveTargetType(partner, plan->move) != TARGET_SELECTED
++        || GetMoveTarget(plan->move) != TARGET_SELECTED
++        || !SGTacticalReachable(partner, foe, plan->move)
++        || SGTacticalAccuracy(partner, foe, plan->move) != 100
++        || SGTacticalRecoveryEarly(partner, actor, plan->move, move)
++        || !SGTacticalSupportReady(partner, plan->move)
++        || gSideTimers[GetBattlerSide(foe)].followmeTimer
++        || gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_MIST
++        || SGTacticalTrait(foe, ABILITY_CLEAR_BODY) || SGTacticalTrait(foe, ABILITY_WHITE_SMOKE)
++        || SGTacticalTrait(foe, ABILITY_FULL_METAL_BODY) || SGTacticalTrait(foe, ABILITY_MIRROR_ARMOR)
++        || SGTacticalTrait(foe, ABILITY_CONTRARY) || SGTacticalTrait(foe, ABILITY_DEFIANT)
++        || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalTrait(foe, ABILITY_SIMPLE)
++        || SGTacticalTrait(foe, ABILITY_HYPER_CUTTER) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
++        || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (GetActiveGimmick(i) != GIMMICK_NONE || SGTacticalTrait(i, ABILITY_TIME_SPIRAL)
++            || gBattleMons[i].volatiles.multipleTurns || gBattleMons[i].volatiles.rechargeTimer
++            || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE) return FALSE;
++    bool32 pp = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[partner].moves[i] == plan->move && SGTacticalEnemyMoveAvailable(partner, i)) pp = TRUE;
++    if (!pp) return FALSE;
++    enum Type enemy[3]; GetBattlerTypes(foe, FALSE, enemy);
++    if (SGTacticalStatusBlocked(foe, plan->move, enemy)
++        || (SGTacticalType(enemy, TYPE_DARK) && SGTacticalTrait(partner, ABILITY_PRANKSTER))
++        || ((GetMovePriority(plan->move) > 0 || SGTacticalTrait(partner, ABILITY_PRANKSTER))
++            && ((gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN) || SGTacticalSideTrait(foe, ABILITY_QUEENLY_MAJESTY)
++                || SGTacticalSideTrait(foe, ABILITY_DAZZLING) || SGTacticalSideTrait(foe, ABILITY_ARMOR_TAIL)))
++        || (plan->move == MOVE_EERIE_IMPULSE && (SGTacticalType(enemy, TYPE_GROUND)
++            || SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_VOLT_ABSORB)
++            || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)))) return FALSE;
++    u32 first[2] = { pa ? SGTacticalLoweredOffense(foe, STAT_ATK, pa) : 0,
++                      ps ? SGTacticalLoweredOffense(foe, STAT_SPATK, ps) : 0 };
++    u32 combined[2] = { a+pa ? SGTacticalLoweredOffense(foe, STAT_ATK, a+pa) : 0,
++                         s+ps ? SGTacticalLoweredOffense(foe, STAT_SPATK, s+ps) : 0 };
++    bool32 useful = FALSE;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        if (SGTacticalTrait(victim, ABILITY_UNAWARE)) continue;
++        enum Type types[3]; GetBattlerTypes(victim, FALSE, types);
++        u32 current = 0, afterFirst = 0, afterBoth = 0;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || IsBattleMoveStatus(m)) continue;
++            /* Restrict the comparison to modeled ordinary hits. Alternate
++             * stats and HP/charge-dependent attacks cannot justify a discount. */
++            if (!SGTacticalThreatMove(foe, m, FALSE) || (GetMoveEffect(m) != EFFECT_HIT
++                && GetMoveEffect(m) != EFFECT_GYRO_BALL && GetMoveEffect(m) != EFFECT_ELECTRO_BALL)) return FALSE;
++            u32 power = SGTacticalMovePower(foe, victim, m);
++            if (!power) return FALSE;
++            u32 cat = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL ? 0 : 1;
++            u32 now = SGTacticalDamage(foe, victim, m, enemy, types);
++            u32 one = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types, power, first[cat]).high;
++            u32 two = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types, power, combined[cat]).high;
++            if (GetMoveEffect(m) == EFFECT_HIT && GetMoveStrikeCount(m) == 2) { one *= 2; two *= 2; }
++            if (now > current) current = now;
++            if (one > afterFirst) afterFirst = one;
++            if (two > afterBoth) afterBoth = two;
++        }
++        if (afterBoth != afterFirst) return FALSE;
++        if (afterFirst < current) useful = TRUE;
++    }
++    return useful;
++}
++
+ /* Only a same-turn, receipt-backed partner choice may influence scoring.
+  * A projected KO is not guaranteed: penalize redundant damage, never forbid it. */
+ static u32 SGTacticalCoordinate(enum BattlerId battler, enum BattlerId foe,
+@@ -4878,6 +4974,7 @@
+     if (IsBattleMoveStatus(move) && IsBattleMoveStatus(plan->move))
+     {
+         if (GetMoveEffect(move) == GetMoveEffect(plan->move)) return 0;
++        if (SGTacticalRedundantDrop(battler, foe, move, plan)) return 1 + score / 2;
+     }
+     if ((move == MOVE_ENCORE || move == MOVE_DISABLE || move == MOVE_TOXIC || move == MOVE_TAUNT
+          || move == MOVE_BABY_DOLL_EYES || move == MOVE_FEATHER_DANCE || move == MOVE_CONFIDE
