@@ -1,0 +1,24 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2573,7 +2573,7 @@
+         || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
+         || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
+         || (actor != 0 && actor != 2) || (foe != 1 && foe != 3)
+-        || gAbsentBattlerFlags != (1u << (actor ^ 2))
++        || (gAbsentBattlerFlags != 0 && gAbsentBattlerFlags != (1u << (actor ^ 2)))
+         || gBattleMons[actor ^ 2].hp != 0 || !IsBattlerAlive(actor)
+         || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
+         || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
+@@ -2596,6 +2596,12 @@
+             || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
+             return FALSE;
+     }
++    /* Native faint processing can clear the absent mask before GiveExp.
++     * In that case require the same owned ally to remain fainted in the
++     * actual party as well as the active battle slot. */
++    if (gAbsentBattlerFlags == 0
++        && GetMonData(&gPlayerParty[gBattlerPartyIndexes[actor ^ 2]], MON_DATA_HP) != 0)
++        return FALSE;
+     enum Move move = sSGDoubleNotice.move[actor / 2];
+     if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove
+         || sSGDoubleNotice.target[actor / 2] != foe || IsBattleMoveStatus(move)
