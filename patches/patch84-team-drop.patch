@@ -1,0 +1,136 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4964,6 +4964,125 @@
+     return useful;
+ }
+ 
++/* Patch84: compare the marginal, timely impact of an admitted offensive
++ * drop on BOTH living allies. Do not assign a spread bonus merely because
++ * the foe knows a spread move: it must be a worst hit for both victims,
++ * and every available alternative remains in the reduced maximum. */
++struct SGTacticalDropImpact
++{
++    u32 before[2], after[2];
++    bool32 spread[2];
++};
++
++static bool32 SGTacticalDropImpact(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                   struct SGTacticalDropImpact *out)
++{
++    if (actor >= 4 || foe >= 4 || move <= MOVE_NONE || move >= MOVES_COUNT
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe)
++        || gSideTimers[GetBattlerSide(foe)].followmeTimer) return FALSE;
++    int a, s;
++    SGTacticalDropSteps(move, &a, &s);
++    if (!(a || s) || !SGTacticalSupportReady(actor, move)
++        || SGTacticalAccuracy(actor, foe, move) != 100) return FALSE;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL) || gBattleMons[i].volatiles.multipleTurns
++            || gBattleMons[i].volatiles.rechargeTimer || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE)
++            return FALSE;
++    if (gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_MIST
++        || SGTacticalTrait(foe, ABILITY_CLEAR_BODY) || SGTacticalTrait(foe, ABILITY_WHITE_SMOKE)
++        || SGTacticalTrait(foe, ABILITY_FULL_METAL_BODY) || SGTacticalTrait(foe, ABILITY_MIRROR_ARMOR)
++        || SGTacticalTrait(foe, ABILITY_CONTRARY) || SGTacticalTrait(foe, ABILITY_DEFIANT)
++        || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalTrait(foe, ABILITY_SIMPLE)
++        || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL) || SGTacticalHeld(foe, HOLD_EFFECT_CLEAR_AMULET)) return FALSE;
++    u32 lowered[2] = { a && !SGTacticalTrait(foe, ABILITY_HYPER_CUTTER) ? SGTacticalLoweredOffense(foe, STAT_ATK, a) : 0,
++                       s ? SGTacticalLoweredOffense(foe, STAT_SPATK, s) : 0 };
++    if (!(lowered[0] || lowered[1])) return FALSE;
++    enum Type enemy[3]; GetBattlerTypes(foe, FALSE, enemy);
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        u32 k = victim / 2, spreadMax = 0;
++        enum Type types[3]; GetBattlerTypes(victim, FALSE, types);
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SGTacticalEnemyMoveAvailable(foe, i) || IsBattleMoveStatus(m)) continue;
++            if (!SGTacticalThreatMove(foe, m, FALSE) || GetMoveEffect(m) != EFFECT_HIT) return FALSE;
++            u32 now = SGTacticalDamage(foe, victim, m, enemy, types), after = now;
++            u32 cat = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL ? 0 : 1;
++            if (lowered[cat] && !SGTacticalTrait(victim, ABILITY_UNAWARE)
++                && !SGTacticalRecoveryEarly(actor, foe, move, m))
++            {
++                after = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types,
++                    SGTacticalMovePower(foe, victim, m), lowered[cat]).high;
++                if (GetMoveStrikeCount(m) == 2) after *= 2;
++                if (after > now) after = now;
++            }
++            enum MoveTarget target = GetBattlerMoveTargetType(foe, m);
++            if ((target == TARGET_BOTH || target == TARGET_FOES_AND_ALLY) && after < now && now > spreadMax)
++                spreadMax = now;
++            if (now > out->before[k]) out->before[k] = now;
++            if (after > out->after[k]) out->after[k] = after;
++        }
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, victim);
++        if (!t.known || out->before[k] != (t.physical > t.special ? t.physical : t.special)) return FALSE;
++        out->spread[k] = spreadMax && spreadMax == out->before[k];
++    }
++    return TRUE;
++}
++
++static u32 SGTacticalTeamDropGrade(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                  u32 score, const struct SGTacticalPlan *plan)
++{
++    if (!score) return 0;
++    struct SGTacticalDropImpact impact = {0};
++    if (!SGTacticalDropImpact(actor, foe, move, &impact)) return score;
++    u32 sum = 0;
++    if (impact.spread[0] && impact.spread[1])
++    {
++        for (enum BattlerId victim = 0; victim < 4; victim += 2)
++        {
++            u32 k = victim / 2, gain = impact.before[k] - impact.after[k];
++            u32 hp = gBattleMons[victim].hp;
++            if (!hp || gain < (gBattleMons[victim].maxHP + 15u) / 16) { sum = 0; break; }
++            u32 pct = gain * 100 / hp;
++            sum += pct > 100 ? 100 : pct;
++        }
++    }
++    /* Modest team-wide preference; never outrank a direct rescue by bonus alone. */
++    if (sum && score < 14500)
++    {
++        u32 boosted = score + 7 * sum;
++        score = boosted < 14500 ? boosted : 14500;
++    }
++    /* Conditional complementary rescue: partner's same-turn receipt is on
++     * the other foe, each drop alone insufficient, both timely drops cross
++     * the same victim's threshold. Retain fixed/current pressure in full. */
++    enum BattlerId other = foe ^ 2, partner = actor ^ 2;
++    if (!plan || plan->target != other || plan->move <= MOVE_NONE || plan->move >= MOVES_COUNT
++        || SGTacticalRecoveryEarly(partner, actor, plan->move, move)) return score;
++    bool32 pp = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[partner].moves[i] == plan->move && SGTacticalEnemyMoveAvailable(partner, i)) pp = TRUE;
++    if (!pp) return score;
++    enum Type types[3]; GetBattlerTypes(other, FALSE, types);
++    if (!SGTacticalControl(partner, other, plan->move, types, 0)) return score;
++    struct SGTacticalDropImpact prior = {0};
++    if (!SGTacticalDropImpact(partner, other, plan->move, &prior)) return score;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        u32 k = victim / 2, a = impact.before[k] - impact.after[k], b = prior.before[k] - prior.after[k];
++        enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++        u32 pressure = SGTacticalPressure(victim, own), hp = gBattleMons[victim].hp;
++        if (a && b && pressure < 65535 && pressure >= impact.before[k] + prior.before[k]
++            && pressure >= hp && pressure - a >= hp && pressure - b >= hp && pressure - a - b < hp)
++            return score < 14500 ? 14500 : score;
++    }
++    return score;
++}
++
+ /* Only a same-turn, receipt-backed partner choice may influence scoring.
+  * A projected KO is not guaranteed: penalize redundant damage, never forbid it. */
+ static u32 SGTacticalCoordinate(enum BattlerId battler, enum BattlerId foe,
+@@ -6850,6 +6969,7 @@
+         {
+             u32 combo = SGTacticalSleepHealGrade(battler, foe, move, plan);
+             if (combo > score) score = combo;
++            score = SGTacticalTeamDropGrade(battler, foe, move, score, plan);
+         }
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (!single && score)
