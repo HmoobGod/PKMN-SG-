@@ -1,0 +1,41 @@
+--- a/tools/patch94_boss_save.h
++++ b/tools/patch94_boss_save.h
+@@ -1,7 +1,8 @@
+ #ifndef SG_BOSS_SAVE_H
+ #define SG_BOSS_SAVE_H
+ /* Host-only native menu admission after witnessed Cybil victory. */
+-static unsigned bs_stage,bs_steps,bs_down;
++static unsigned bs_stage,bs_steps,bs_down,bs_release_key;
++static unsigned long bs_release_frame;
+ static bool bs_finished,bs_fail;
+ static bool bs_identity(const Sample*s){
+  if(!s->valid||s->cb!=FIELD||s->cb1!=FIELD1||s->in||s->transition||s->fading||s->mapg||s->mapn!=26||s->x!=46||s->y!=24||!settled(s)||s->party!=6||s->trainer!=343||!s->trainerflag||s->flags!=TRAINER||s->outcome!=1||s->saved!=TRAINER_END||(s->counter!=111&&s->counter!=112))return false;
+@@ -14,7 +15,19 @@
+ static void bs_stop(void){bs_fail=true;setkeys(core,0);puts("BOSS_SAVE_HOLD");}
+ static void bs_command(const char*line){
+  Sample s=sample();unsigned n=0,k=0;char extra;
+- if(bs_fail||!fc_won||!fc_terminal||!bs_identity(&s)||!fc_keys_clear()){bs_stop();goto end;}
++ if(bs_fail||!fc_won||!fc_terminal||!bs_identity(&s)){bs_stop();goto end;}
++ /* Only the exact previous admitted one-frame menu pulse may leave a key latch.
++  * Consume one neutral frame, never a second key, before normal menu admission. */
++ if(!fc_keys_clear()){
++  unsigned requested=0;
++  if(!bs_release_key||bs_release_frame!=frame||sscanf(line,"boss-save-wait %u %c",&requested,&extra)!=1||!requested||requested>600){bs_stop();goto end;}
++  for(unsigned i=0;i<5;i++)if(r16(0x030055e8+2*i)&~bs_release_key){bs_stop();goto end;}
++  setkeys(core,0);uint32_t old=u32(board()+0x14d8);runframe(core);setkeys(core,0);if(u32(board()+0x14d8)!=old+1)die("save release frame delta");frame++;bs_steps++;s=sample();
++  printf("BS_RELEASE %lu %u\n",frame,bs_release_key);bs_release_key=0;guardlog(&s);
++  if(!bs_identity(&s)||!fc_keys_clear()){bs_stop();goto end;}
++  goto end;
++ }
++ bs_release_key=0;
+  if(!strcmp(line,"boss-save-export\n")){
+   if(!bs_finished||bs_stage!=4||s.counter!=112||!bs_field(&s)){bs_stop();goto end;}
+   void*a=NULL,*b=NULL;size_t an=clone(core,&a),bn=clone(core,&b);if(an!=131072||bn!=an||!a||!b||memcmp(a,b,an))die("clone");writefile("export.sav",a,an);free(a);free(b);puts("BOSS_NATIVE_EXPORT");goto end;
+@@ -34,6 +47,7 @@
+  for(unsigned i=0;i<n;i++){
+   if(++bs_steps>3600||!bs_identity(&s)){bs_stop();break;}
+   setkeys(core,k);uint32_t old=u32(board()+0x14d8);runframe(core);setkeys(core,0);if(u32(board()+0x14d8)!=old+1)die("save frame delta");frame++;s=sample();
++  if(k){bs_release_key=k;bs_release_frame=frame;}
+   printf("BS %lu %u %u %u %08x %08x %u %u\n",frame,bs_stage,k,s.counter,s.menu,s.savecb,s.cursor,s.yescursor);guardlog(&s);
+   if(!bs_identity(&s)){bs_stop();break;}
+   if(bs_stage==3&&s.counter==112&&bs_field(&s)&&!s.starttask){bs_finished=true;bs_stage=4;bs_log("BOSS_SAVED_PARTY");puts("BOSS_SAVE_READY_EXPORT");break;}
