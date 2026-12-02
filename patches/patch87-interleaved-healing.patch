@@ -1,0 +1,42 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -6008,10 +6008,12 @@
+     return 0;
+ }
+ 
+-/* Patch86: conditional recovery + offensive suppression. Reuse the
++/* Patch87: conditional recovery + offensive suppression. Reuse the
+  * native-derived drop impact, retain queued damage and the other foe in
+- * full. Require both moves before modeled incoming hits, and neither
+- * action alone to cross the same recipient's survival threshold. */
++ * full. Allow an earlier hit only when each actor survives its own
++ * full pre-action bound, the victim survives until the heal, and the
++ * drop still reduces a later worst hit. Credit only the original capped
++ * gain; never assume an earlier attack creates more room for recovery. */
+ static bool32 SGTacticalComboDropHeal(enum BattlerId healer, enum Move heal,
+                                     enum BattlerId foe, enum Move drop)
+ {
+@@ -6049,9 +6051,11 @@
+     for (enum BattlerId victim = 0; victim < 4; victim += 2)
+     {
+         enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
+-        /* Conservative timing: no credit if either actor can take a
+-         * modeled damaging hit before its own action. */
+-        if (SGTacticalEarlyPressure(victim, victim == healer ? heal : drop, own)) return FALSE;
++        /* The other foe may move before one or both support actors.
++         * Retain its full earlier damage, but do not discard a useful
++         * combination if both actors can still execute their moves. */
++        if (SGTacticalEarlyPressure(victim, victim == healer ? heal : drop, own) >= gBattleMons[victim].hp)
++            return FALSE;
+     }
+     for (enum BattlerId victim = 0; victim < 4; victim += 2)
+     {
+@@ -6062,7 +6066,7 @@
+         if (gain > maxHP - hp) gain = maxHP - hp;
+         if (gain < (maxHP + 7u) / 8) continue;
+         enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
+-        if (SGTacticalEarlyPressureFor(healer, victim, heal, own)) continue;
++        if (SGTacticalEarlyPressureFor(healer, victim, heal, own) >= hp) continue;
+         u32 full = SGTacticalPressure(victim, own), k = victim / 2;
+         u32 saved = impact.before[k] - impact.after[k];
+         u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalResidualCost(victim) + SGTacticalConfusionPressure(victim);
