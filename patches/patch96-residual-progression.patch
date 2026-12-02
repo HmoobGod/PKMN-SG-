@@ -1,0 +1,163 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2345,6 +2345,66 @@
+     return SGDoubleNoticeContextInternal(FALSE);
+ }
+ 
++/* Patch96: burn and poison use the same native DoStatusTurnDmg
++ * tryfaintmon BS_ATTACKER return. The printer is the victim, not the
++ * previous move target. Keep this witness independent of choice/EXP gates. */
++static bool32 SGResidualStatusSelfPrinter(enum BattlerId victim)
++{
++    extern const u8 BattleScript_SGOwnedFaintNotice[];
++    extern const u8 BattleScript_DoStatusTurnDmg[];
++    if (victim >= 4 || gBattleResources == NULL || gBattleStruct == NULL
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattlerAttacker != victim || gBattlerFainted != victim
++        || gBattleScripting.battler != victim || gBattleMons[victim].hp != 0
++        || (gAbsentBattlerFlags & (1u << victim))
++        || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++        || gBattleControllerExecFlags != (1u << victim) || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.newAndRepeatedKeys || gMain.heldKeys || gMain.newKeys)
++        return FALSE;
++    u32 status = gBattleStruct->eventState.endTurn == ENDTURN_BURN ? STATUS1_BURN
++        : gBattleStruct->eventState.endTurn == ENDTURN_POISON ? STATUS1_PSN_ANY : 0;
++    const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
++    if (!(gBattleMons[victim].status1 & status) || stack == NULL
++        || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)
++        || stack->ptr[stack->size - 1] != BattleScript_DoStatusTurnDmg + 20)
++        return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[victim];
++    return buffer[0] == CONTROLLER_PRINTSTRING
++        && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
++/* A status-fainted foe may print after the first owned slot has become
++ * absent. Reuse the full-live selection identities rather than pretending
++ * the absent mon is live. No generic context, choice or EXP exception. */
++static bool32 SGMixedResidualStatusFoeFaint(void)
++{
++    enum BattlerId foe = gBattlerFainted;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || gBattleOutcome != 0 || (foe != 1 && foe != 3)
++        || (gAbsentBattlerFlags != 1 && gAbsentBattlerFlags != 4)
++        || !gBattleTurnCounter || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
++        || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || !SGResidualStatusSelfPrinter(foe))
++        return FALSE;
++    enum BattlerId absent = gAbsentBattlerFlags == 1 ? 0 : 2;
++    if (gBattleMons[absent].hp != 0 || !IsBattlerAlive(absent ^ 2))
++        return FALSE;
++    for (u32 i = 0; i < 4; i++)
++    {
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || GetActiveGimmick(i) != GIMMICK_NONE
++            || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    }
++    return GetMonData(&gPlayerParty[gBattlerPartyIndexes[absent]], MON_DATA_HP) == 0;
++}
++
+ /* Patch31: only the residual opposing-faint printer can use the mixed
+  * live/dead context. All other callers keep the original both-live rule. */
+ static bool32 SGMixedResidualFoeFaint(void)
+@@ -2416,11 +2476,28 @@
+ bool32 SGReconstructionDoubleNoticeScope(bool32 victory)
+ {
+     if (!SGDoubleNoticeContext())
+-        return !victory && (SGMixedResidualFoeFaint() || SGMixedActionFoeFaint());
++        return !victory && (SGMixedResidualFoeFaint() || SGMixedResidualStatusFoeFaint() || SGMixedActionFoeFaint());
+     if (victory)
+-        return gBattleTurnCounter == sSGDoubleNotice.turn
+-            && gBattleOutcome == B_OUTCOME_WON && !IsBattlerAlive(1) && !IsBattlerAlive(3)
+-            && NoAliveMonsForOpponent();
++    {
++        if (gBattleOutcome != B_OUTCOME_WON || IsBattlerAlive(1) || IsBattlerAlive(3)
++            || !NoAliveMonsForOpponent())
++            return FALSE;
++        if (gBattleTurnCounter == sSGDoubleNotice.turn)
++            return TRUE;
++        /* Native residual victory increments the turn before final EXP.
++         * Admit only the actual three final nonchoice script cursors. */
++        extern const u8 BattleScript_SGTrainerDefeatedNotice[];
++        extern const u8 BattleScript_SGDoubleTrainerQuoteNotice[];
++        extern const u8 BattleScript_SGTrainerMoneyNotice[];
++        return gBattleTurnCounter != 0 && (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) == 1
++            && sSGDoubleNotice.planLiveMask[0] == 0xF && sSGDoubleNotice.planLiveMask[1] == 0xF
++            && gBattleCommunication[MSG_DISPLAY] == 1
++            && (gBattlescriptCurrInstr == BattleScript_SGTrainerDefeatedNotice
++                || gBattlescriptCurrInstr == BattleScript_SGDoubleTrainerQuoteNotice
++                || gBattlescriptCurrInstr == BattleScript_SGTrainerMoneyNotice)
++            && !gMain.heldKeysRaw && !gMain.newKeysRaw && !gMain.heldKeys
++            && !gMain.newKeys && !gMain.newAndRepeatedKeys;
++    }
+     enum BattlerId foe = gBattlerFainted;
+     /* A residual faint script can execute after the native turn increment.
+      * Only this exact opposing-faint wait may use the previous turn witness;
+@@ -2447,7 +2524,12 @@
+  * Exact parent script bytes/symbol extent verified; link must reverify. */
+ bool32 SGReconstructionResidualDoubleExpScope(void)
+ {
+-    if (!SGDoubleNoticeContext() || gBattleOutcome != 0
++    /* A final residual KO may set WON in checkteamslost before the
++     * native GiveExp callback; reward calculation remains untouched. */
++    if (!SGDoubleNoticeContext()
++        || (gBattleOutcome != 0 && (gBattleOutcome != B_OUTCOME_WON
++            || IsBattlerAlive(1) || IsBattlerAlive(3) || !NoAliveMonsForOpponent()
++            || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF))
+         || gBattleTurnCounter == 0 || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
+         || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
+         || gBattlescriptCurrInstr != BattleScript_GiveExp + 6
+@@ -2609,39 +2691,24 @@
+                 || GetMonData(&gPlayerParty[gBattlerPartyIndexes[i]], MON_DATA_HP) != 0)
+                 return FALSE;
+     }
+-    /* Patch95: the native end-turn burn script routes the faint message
+-     * through the burned owned victim itself. A prior delayed hit may leave
+-     * gCurrentMove stale; the actual end-turn event, status, and faint
+-     * printer are authoritative. Admit no selection or replacement input. */
++    /* Shared exact native status printer. The owned context remains
++     * restricted to both originally selected slots, with a live ally. */
+     if (gBattleMainFunc == RunBattleScriptCommands_PopCallbacksStack
+-        && gBattleStruct->eventState.endTurn == ENDTURN_BURN
++        && (gBattleStruct->eventState.endTurn == ENDTURN_BURN
++            || gBattleStruct->eventState.endTurn == ENDTURN_POISON)
+         && gBattlerAttacker == fainted)
+     {
+-        extern const u8 BattleScript_SGOwnedFaintNotice[];
+-        extern const u8 BattleScript_DoStatusTurnDmg[];
+-        const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
+-        /* Native tryfaintmon BS_ATTACKER pushes checkteamslost at +20 in
+-         * DoStatusTurnDmg. gBattlerTarget may still name a previous foe. */
+-        if (stack == NULL || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)
+-            || stack->ptr[stack->size - 1] != BattleScript_DoStatusTurnDmg + 20
+-            || gAbsentBattlerFlags != 0 || !IsBattlerAlive(fainted ^ 2)
+-            || !(gBattleMons[fainted].status1 & STATUS1_BURN)
++        if (gAbsentBattlerFlags != 0 || !IsBattlerAlive(fainted ^ 2)
+             || !gBattleTurnCounter || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
+             || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
+-            || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
+-            || gBattleScripting.battler != fainted
+-            || gBattleControllerExecFlags != (1u << fainted) || gBattleCommunication[MSG_DISPLAY] != 1
+-            || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.newAndRepeatedKeys || gMain.heldKeys || gMain.newKeys)
++            || !SGResidualStatusSelfPrinter(fainted))
+             return FALSE;
+         for (u32 i = 0; i < 4; i++)
+             if (gBattlerPartyIndexes[i] >= PARTY_SIZE || GetActiveGimmick(i) != GIMMICK_NONE
+                 || ((i & 1) ? IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])
+                     : gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]))
+                 return FALSE;
+-        const u8 *buffer = gBattleResources->bufferA[fainted];
+-        return GetMonData(&gPlayerParty[gBattlerPartyIndexes[fainted]], MON_DATA_HP) == 0
+-            && buffer[0] == CONTROLLER_PRINTSTRING
+-            && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++        return GetMonData(&gPlayerParty[gBattlerPartyIndexes[fainted]], MON_DATA_HP) == 0;
+     }
+     /* Residual end-turn faint script: the printer actor is the opposing
+      * source slot, not the owned victim. Only exact native Future Sight
