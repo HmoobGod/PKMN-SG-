@@ -1,0 +1,89 @@
+--- a/observer/bridge.c
++++ b/observer/bridge.c
+@@ -11,6 +11,7 @@
+ #include <stdbool.h>
+ #include <sys/stat.h>
+ #include "admission.h"
++#include "victory_save.h"
+ #include "replacement_probe.h"
+ static uintptr_t base; static void *core; static void(*runframe)(void*); static void(*setkeys)(void*,unsigned); static size_t(*clone)(void*,void**); static unsigned char *pixels; static unsigned long frame; static unsigned opens; static int (*realopen)(const char*,int,...); static const char *rom,*sav;
+ static void die(const char*s){fprintf(stderr,"ERROR %s\n",s);_exit(2);}
+@@ -224,23 +225,39 @@
+ #include "owner_select.h"
+ #include "trainer_continue.h"
+ /* Dedicated disposable manual prebattle test; no nonzero key after encounter begins. */
+-static bool seen_battle;
++static bool seen_battle, wild_witness, save_armed;
++static unsigned save_stage;
+ static void step(unsigned n,unsigned k,enum intent intent){
+  unsigned applied=0;
+  for(unsigned i=0;i<n;i++){
+   Sample before=sample();
+   if(gate.phase==HOLD||gate.phase==DONE||manual_input_hold(&before))break;
+-  if(k&&(seen_battle||before.in||before.transition||before.fading||before.flags||!(k==1||k==2||k==8||k==16||k==32||k==64||k==128)||n>8)){puts("INPUT_HOLD neutral battle only");break;}
++  if(k){
++   if(seen_battle){
++    if(intent!=SAVE_KEY || !save_armed || n!=1 || !route29_save_key(&before,save_stage,k)){puts("INPUT_HOLD neutral battle only");break;}
++    if(save_stage==0)save_stage=1;
++    else if(save_stage==1 && k==1)save_stage=2;
++    else if(save_stage==2)save_stage=3;
++   }else if(before.in||before.transition||before.fading||before.flags||!(k==1||k==2||k==8||k==16||k==32||k==64||k==128)||n>8){puts("INPUT_HOLD neutral battle only");break;}
++  }
+   setkeys(core,k);uint32_t old=u32(board()+0x14d8);runframe(core);setkeys(core,0);if(u32(board()+0x14d8)!=old+1)die("frame delta");frame++;applied++;
+-  Sample after=sample(); if(after.in||after.transition||after.flags){seen_battle=true;gate.phase=ENCOUNTER;} else if(seen_battle&&after.cb==FIELD){gate.phase=DONE;}
++  Sample after=sample();
++  if(after.in||after.transition){seen_battle=true;gate.phase=ENCOUNTER;gate.stable=0;}
++  if(after.in && after.cb==BATTLE_MAIN && after.flags==WILD && after.saved==WILD_END && after.party==1 && after.counter==4)wild_witness=true;
++  if(!save_armed && wild_witness && route29_return(&after)){
++   if(gate.stable<STABLE)gate.stable++;
++   if(gate.stable==STABLE){gate.phase=SAVE_READY;const unsigned char*p=guest(0x020390f8,576);if(!p)die("return party");printf("RETURN_PARTY %lu ",frame);print_hex_bytes(p,576);puts("");}
++   else gate.phase=WILD_RETURN;
++  }else if(!save_armed)gate.stable=0;
++  if(save_armed && save_stage==3 && route29_field(&after,5) && !after.starttask && !after.activeprinters){gate.phase=DONE;const unsigned char*p=guest(0x020390f8,576);if(!p)die("saved party");printf("SAVED_PARTY %lu ",frame);print_hex_bytes(p,576);puts("");}
+   trace();trace_single();trace_enemy();tactical32_capture();manual_input_hold(&after);
+   if(residual_owned.hit||residual_mixed.hit||residual_exp.hit)gate.phase=HOLD;
+   guardlog(&after);
+-  if(gate.phase==HOLD||gate.phase==DONE||(k&&(seen_battle||after.fading)))break;
++  if(gate.phase==HOLD||gate.phase==DONE||(!save_armed&&gate.phase==SAVE_READY)||(k&&(seen_battle||after.fading)))break;
+  }
+  setkeys(core,0);printf("STEP_RESULT %lu %u %u %u\n",frame,n,applied,gate.phase);
+ }
+-static void hook(void*c){if(c!=core)die("core identity");pixels=calloc(240*160,4);unsigned char*r=(unsigned char*)c+0x1678;*(unsigned char**)(r+0x110)=pixels;*(int*)(r+0x118)=240;void(*assoc)(void*,void*)=dlsym(RTLD_DEFAULT,"GBAVideoAssociateRenderer");if(!assoc)die("renderer");assoc(board()+0xc90,r);bool(*load)(void*,const char*,bool)=dlsym(RTLD_DEFAULT,"mCoreLoadSaveFile");if(!load||!load(c,sav,true))die("load");void*p=NULL;size_t n=clone(c,&p);unsigned char original[131072];FILE*f=fopen(sav,"rb");if(!f||fread(original,1,sizeof original,f)!=sizeof original||fclose(f)||n!=sizeof original||memcmp(p,original,n))die("initial flash differs");free(p);puts("Native temporary flash loaded and clone matched");step(1,0,WAIT);snap();char line[128];while(fgets(line,sizeof line,stdin)){unsigned n,k;if(!strcmp(line,"quit\n")){_exit(0);}if(strcmp(line,"inspect\n")&&strcmp(line,"resume\n")&&strncmp(line,"wait ",5)&&strncmp(line,"boot ",5)&&strncmp(line,"nav ",4)&&strncmp(line,"talk ",5)){puts("TACTICAL_COMMAND_HOLD");gate.phase=HOLD;setkeys(core,0);Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"continue-trainer\n")){trainer_continue();snap();continue;}if(oc_resume_frame||fc_started||fc_terminal){puts("COMMAND_HOLD terminal owner scope");Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"observe-replacement\n")){observe_replacement();Sample x=sample();guardlog(&x);snap();continue;}if(!strncmp(line,"owner-select ",13)){owner_select(line);Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"inspect\n")){Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"resume\n")){Sample x=sample();printf("RESUME %u\n",resume_wild(&gate,&x));guardlog(&x);snap();continue;}if(!strcmp(line,"arm-save\n")){Sample x=sample();printf("ARM_SAVE %u\n",!fc_authorized()&&arm_save(&gate,&x));guardlog(&x);snap();continue;}if(!strcmp(line,"export\n")){if(gate.phase!=DONE){puts("EXPORT_HOLD");Sample x=sample();guardlog(&x);snap();continue;}void*a=NULL,*b=NULL;size_t an=clone(c,&a),bn=clone(c,&b);if(an!=131072||bn!=an||!a||!b||memcmp(a,b,an))die("clone");writefile("export.sav",a,an);free(a);free(b);puts("Exported native flash");Sample x=sample();guardlog(&x);snap();continue;}char cmd[24], extra;enum intent intent=WAIT;
++static void hook(void*c){if(c!=core)die("core identity");pixels=calloc(240*160,4);unsigned char*r=(unsigned char*)c+0x1678;*(unsigned char**)(r+0x110)=pixels;*(int*)(r+0x118)=240;void(*assoc)(void*,void*)=dlsym(RTLD_DEFAULT,"GBAVideoAssociateRenderer");if(!assoc)die("renderer");assoc(board()+0xc90,r);bool(*load)(void*,const char*,bool)=dlsym(RTLD_DEFAULT,"mCoreLoadSaveFile");if(!load||!load(c,sav,true))die("load");void*p=NULL;size_t n=clone(c,&p);unsigned char original[131072];FILE*f=fopen(sav,"rb");if(!f||fread(original,1,sizeof original,f)!=sizeof original||fclose(f)||n!=sizeof original||memcmp(p,original,n))die("initial flash differs");free(p);puts("Native temporary flash loaded and clone matched");step(1,0,WAIT);snap();char line[128];while(fgets(line,sizeof line,stdin)){unsigned n,k;if(!strcmp(line,"quit\n")){_exit(0);}if(strcmp(line,"inspect\n")&&strcmp(line,"resume\n")&&strcmp(line,"arm-save\n")&&strcmp(line,"export\n")&&strncmp(line,"save ",5)&&strncmp(line,"wait ",5)&&strncmp(line,"boot ",5)&&strncmp(line,"nav ",4)&&strncmp(line,"talk ",5)){puts("TACTICAL_COMMAND_HOLD");gate.phase=HOLD;setkeys(core,0);Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"continue-trainer\n")){trainer_continue();snap();continue;}if(oc_resume_frame||fc_started||fc_terminal){puts("COMMAND_HOLD terminal owner scope");Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"observe-replacement\n")){observe_replacement();Sample x=sample();guardlog(&x);snap();continue;}if(!strncmp(line,"owner-select ",13)){owner_select(line);Sample x=sample();guardlog(&x);snap();continue;}if(!strcmp(line,"inspect\n")){Sample x=sample();if(route29_field(&x,x.counter)){const unsigned char*p=guest(0x020390f8,576);if(p){printf("FIELD_PARTY %lu ",frame);print_hex_bytes(p,576);puts("");}}guardlog(&x);snap();continue;}if(!strcmp(line,"resume\n")){Sample x=sample();printf("RESUME %u\n",resume_wild(&gate,&x));guardlog(&x);snap();continue;}if(!strcmp(line,"arm-save\n")){Sample x=sample();if(!save_armed && wild_witness && gate.phase==SAVE_READY && gate.stable==STABLE && route29_return(&x)){save_armed=true;gate.phase=SAVING;}printf("ARM_SAVE %u\n",save_armed);guardlog(&x);snap();continue;}if(!strcmp(line,"export\n")){Sample ex=sample();if(gate.phase!=DONE||!save_armed||save_stage!=3||!route29_field(&ex,5)){puts("EXPORT_HOLD");Sample x=sample();guardlog(&x);snap();continue;}void*a=NULL,*b=NULL;size_t an=clone(c,&a),bn=clone(c,&b);if(an!=131072||bn!=an||!a||!b||memcmp(a,b,an))die("clone");writefile("export.sav",a,an);free(a);free(b);puts("Exported native flash");Sample x=sample();guardlog(&x);snap();continue;}char cmd[24], extra;enum intent intent=WAIT;
+  if(sscanf(line,"%23s %u %u %c",cmd,&n,&k,&extra)!=3){puts("COMMAND_HOLD");Sample x=sample();guardlog(&x);snap();continue;}
+  if(!strcmp(cmd,"wait")&&k==0&&n>=1&&n<=600)intent=WAIT;
+  else if(!strcmp(cmd,"boot")&&n==1&&k)intent=BOOT_KEY;
+@@ -255,7 +272,7 @@
+ #endif
+ static void init(void){
+ #ifndef SG_BRIDGE_UNIT_TEST
+- const char*auth=getenv("SG_PATCH87_DISPOSABLE_NATIVE_AUTHORIZED");if(!auth||strcmp(auth,"yes"))die("tactical authorization");
++ const char*auth=getenv("SG_PATCH88_DISPOSABLE_NATIVE_AUTHORIZED");if(!auth||strcmp(auth,"yes"))die("tactical authorization");
+ #endif
+  dl_iterate_phdr(ph,NULL);rom=getenv("TEST_ROM");sav=getenv("TEST_SAVE");if(!rom||!sav)die("paths");}
+ __attribute__((noinline))int open(const char*p,int flags,...){mode_t mode=0;bool has=(flags&O_CREAT)||((flags&O_TMPFILE)==O_TMPFILE);if(has){va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap);}if(!realopen)realopen=dlsym(RTLD_NEXT,"open");int fd=has?realopen(p,flags,mode):realopen(p,flags);if(rom&&!strcmp(p,rom)&&(uintptr_t)__builtin_return_address(0)==base+0x86f89){if(fd<0||(flags&O_ACCMODE)!=O_RDONLY)die("rom open");if(++opens==2){core=*(void**)(base+0x173e48);if(!core)die("core missing");uintptr_t*w=core;if(w[0x13e0/8]!=base+0x66570||w[0x13d8/8]!=base+0x66580||w[0x1408/8]!=base+0x66510||w[0x1520/8]!=base+0x673a0||w[0x1398/8]!=base+0x65dd0)die("ABI mismatch");runframe=(void*)w[0x13d8/8];setkeys=(void*)w[0x1408/8];clone=(void*)w[0x1520/8];w[0x13e0/8]=(uintptr_t)hook;}}return fd;}
+--- /dev/null
++++ b/observer/victory_save.h
+@@ -0,0 +1,22 @@
++#ifndef SG_VICTORY_SAVE_H
++#define SG_VICTORY_SAVE_H
++/* Host-only, exact Patch87 Route29 test. Native Save via bounded key inputs,
++ * never modifies guest state, never admits a battle key. */
++static inline bool route29_identity(const Sample*s,unsigned counter){
++ return s->valid && s->mapg==0 && s->mapn==11 && s->party==1 && s->counter==counter && s->x>=59 && s->x<=62 && (s->y==19 || s->y==20) && s->x==s->ox && s->y==s->oy;
++}
++static inline bool route29_field(const Sample*s,unsigned counter){
++ return route29_identity(s,counter) && s->cb==FIELD && s->cb1==FIELD1 && !s->in && !s->transition && !s->fading && !s->locked && s->scriptstatus==2 && !s->starttask && !s->choice;
++}
++static inline bool route29_return(const Sample*s){
++ return route29_field(s,4) && s->saved==WILD_END && s->flags==WILD && s->outcome==1 && !s->menu && !s->savecb && !s->activeprinters;
++}
++static inline bool route29_save_key(const Sample*s,unsigned stage,unsigned k){
++ if(!route29_identity(s,4)||s->in||s->transition||s->fading||s->cb!=FIELD||s->cb1!=FIELD1||s->flags!=WILD||s->outcome!=1||s->saved!=WILD_END||s->keys)return false;
++ if(stage==0)return k==8 && route29_return(s);
++ if(stage==1 && s->menu==MENU_INPUT && !s->savecb && s->starttask && !s->choice && s->cursor<s->numactions)
++  return s->action==SAVE_ACTION?k==1:k==128;
++ if(stage==2)return k==1 && s->menu==SAVE_CALLBACK && s->savecb==SAVE_CONFIRM && s->yescursor==0;
++ return false;
++}
++#endif
