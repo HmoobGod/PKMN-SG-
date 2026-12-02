@@ -1,0 +1,125 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -6008,6 +6008,95 @@
+     return 0;
+ }
+ 
++/* Patch86: conditional recovery + offensive suppression. Reuse the
++ * native-derived drop impact, retain queued damage and the other foe in
++ * full. Require both moves before modeled incoming hits, and neither
++ * action alone to cross the same recipient's survival threshold. */
++static bool32 SGTacticalComboDropHeal(enum BattlerId healer, enum Move heal,
++                                    enum BattlerId foe, enum Move drop)
++{
++    enum BattlerId setter = healer ^ 2;
++    if (drop <= MOVE_NONE || drop >= MOVES_COUNT) return FALSE;
++    int a, sp; SGTacticalDropSteps(drop, &a, &sp);
++    if (!(a || sp)) return FALSE;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(healer)
++        || (foe != 1 && foe != 3) || !SGTacticalComboAvailable(healer, heal)
++        || !SGTacticalComboAvailable(setter, drop) || !SGTacticalAllyHealSafe(healer, setter)
++        || !SGTacticalTeamFollowup(healer, foe) || gLastMoves[healer] == MOVE_HEAL_PULSE
++        || gLastMoves[healer] == MOVE_FLORAL_HEALING
++        || gBattleMons[healer].volatiles.healBlock || gBattleMons[setter].volatiles.healBlock
++        || !SGTacticalComboThreatKnown(1, TRUE) || !SGTacticalComboThreatKnown(3, TRUE)) return FALSE;
++    bool32 dew = heal == MOVE_LIFE_DEW && GetMoveEffect(heal) == EFFECT_LIFE_DEW
++        && GetMoveTarget(heal) == TARGET_USER && GetBattlerMoveTargetType(healer, heal) == TARGET_USER;
++    if (dew)
++    {
++        if (SGTacticalSelfHeal(gLastMoves[healer])) return FALSE;
++        for (enum BattlerId i = 0; i < 4; i++)
++            if (i != healer && IsBattlerAlive(i))
++                for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                    if (SGTacticalEnemyMoveAvailable(i, j) && GetMoveEffect(gBattleMons[i].moves[j]) == EFFECT_SNATCH) return FALSE;
++    }
++    if (!dew && !((heal == MOVE_HEAL_PULSE || heal == MOVE_FLORAL_HEALING)
++        && GetMoveEffect(heal) == EFFECT_HEAL_PULSE && GetMoveTarget(heal) == TARGET_SELECTED
++        && GetBattlerMoveTargetType(healer, heal) == TARGET_SELECTED
++        && !gBattleMons[setter].volatiles.substitute && SGTacticalReachable(healer, setter, heal))) return FALSE;
++    enum Type enemy[3]; GetBattlerTypes(foe, FALSE, enemy);
++    if (!SGTacticalControl(setter, foe, drop, enemy, 0)) return FALSE;
++    struct SGTacticalDropImpact impact = {0};
++    if (!SGTacticalDropImpact(setter, foe, drop, &impact)) return FALSE;
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++        /* Conservative timing: no credit if either actor can take a
++         * modeled damaging hit before its own action. */
++        if (SGTacticalEarlyPressure(victim, victim == healer ? heal : drop, own)) return FALSE;
++    }
++    for (enum BattlerId victim = 0; victim < 4; victim += 2)
++    {
++        if (!dew && victim != setter) continue;
++        u32 hp = gBattleMons[victim].hp, maxHP = gBattleMons[victim].maxHP;
++        if (!hp || hp >= maxHP) continue;
++        u32 gain = maxHP / (dew ? 4 : 2);
++        if (gain > maxHP - hp) gain = maxHP - hp;
++        if (gain < (maxHP + 7u) / 8) continue;
++        enum Type own[3]; GetBattlerTypes(victim, FALSE, own);
++        if (SGTacticalEarlyPressureFor(healer, victim, heal, own)) continue;
++        u32 full = SGTacticalPressure(victim, own), k = victim / 2;
++        u32 saved = impact.before[k] - impact.after[k];
++        u32 fixed = SGTacticalPendingDamage(victim) + SGTacticalResidualCost(victim) + SGTacticalConfusionPressure(victim);
++        if (!saved || full >= 65535 || full < fixed + impact.before[k]) continue;
++        u32 reduced = full - saved;
++        if (full >= hp + gain && reduced >= hp && reduced < hp + gain) return TRUE;
++    }
++    return FALSE;
++}
++
++static u32 SGTacticalHealDropGrade(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                   bool32 healing, const struct SGTacticalPlan *plan)
++{
++    enum BattlerId partner = actor ^ 2;
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || !IsBattlerAlive(partner)) return 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move other = plan ? plan->move : gBattleMons[partner].moves[i];
++        enum Move heal = healing ? move : other, drop = healing ? other : move;
++        enum BattlerId healer = healing ? actor : partner;
++        if (healing)
++        {
++            if (!plan || plan->target == 1 || plan->target == 3)
++                for (enum BattlerId target = 1; target < 4; target += 2)
++                    if ((!plan || plan->target == target) && SGTacticalComboDropHeal(healer, heal, target, drop))
++                        return plan ? 14300 : 8400;
++        }
++        else if ((!plan || plan->target == (heal == MOVE_LIFE_DEW ? partner : actor))
++            && SGTacticalComboDropHeal(healer, heal, foe, drop)) return plan ? 14300 : 8400;
++        if (plan) break;
++    }
++    return 0;
++}
++
+ static u32 SGTacticalHealCoverageGrade(enum BattlerId actor, enum Move heal,
+                                        const struct SGTacticalPlan *plan);
+ 
+@@ -6117,6 +6206,8 @@
+         preventive = 13600;
+     u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+     if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++    u32 dropCombo = SGTacticalHealDropGrade(actor, foe, move, TRUE, plan);
++    if (dropCombo > combo) combo = dropCombo;
+     u32 opportunity = SGTacticalRechargeHeal(actor, partner, move, maxHP / 2);
+     if (opportunity > combo) combo = opportunity;
+     if (preventive > combo) combo = preventive;
+@@ -6246,6 +6337,8 @@
+     {
+         u32 combo = SGTacticalHealScreenGrade(actor, move, TRUE, plan);
+         if (!combo) combo = SGTacticalHealCoverageGrade(actor, move, plan);
++        u32 dropCombo = SGTacticalHealDropGrade(actor, foe, move, TRUE, plan);
++        if (dropCombo > combo) combo = dropCombo;
+         u32 opportunity = SGTacticalRechargeHeal(actor, actor, move, gBattleMons[actor].maxHP / 4);
+         u32 otherOpportunity = SGTacticalRechargeHeal(actor, partner, move, gBattleMons[partner].maxHP / 4);
+         if (otherOpportunity > opportunity) opportunity = otherOpportunity;
+@@ -7044,6 +7137,8 @@
+             u32 combo = SGTacticalSleepHealGrade(battler, foe, move, plan);
+             if (combo > score) score = combo;
+             score = SGTacticalTeamDropGrade(battler, foe, move, score, plan);
++            u32 dropCombo = SGTacticalHealDropGrade(battler, foe, move, FALSE, plan);
++            if (dropCombo > score) score = dropCombo;
+             if (GetMoveEffect(move) == EFFECT_NON_VOLATILE_STATUS
+                 && GetMoveNonVolatileStatus(move) == MOVE_EFFECT_SLEEP
+                 && SGTacticalAccuracy(battler, foe, move) == 100 && score < 14500)
