@@ -1,0 +1,15 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -6759,6 +6759,12 @@
+         {
+             score = 1 + (score - 1) * (100 - SGTacticalChargeExposure(battler, foe, move)) / 100;
+             score = 1 + (score - 1) * (100 - SGTacticalVacancyRisk(battler, foe, move, plan)) / 100;
++            /* Patch82: a control move that may never execute must not
++             * outrank timely progress merely because damaging moves already
++             * receive a pre-action survival penalty. Keep a conditional
++             * nonzero fallback; the opponent may attack the other ally. */
++            if (SGTacticalEarlyPressure(battler, move, info->monTypes) >= gBattleMons[battler].hp)
++                score = 1 + score / 4;
+         }
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
