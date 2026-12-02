@@ -1,0 +1,170 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -6981,8 +6981,8 @@
+     return best;
+ }
+ 
+-static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
+-                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
++static u32 SGTacticalRankWithPlanScores(enum BattlerId battler, enum BattlerId foe,
++                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan, u32 *scores)
+ {
+     u32 bestScore = 0, bestDamage = 0;
+     enum Type foeTypes[3];
+@@ -7121,6 +7121,7 @@
+             if (otherCost > cost) cost = otherCost;
+         }
+         score = SGTacticalCostScore(score, gBattleMons[battler].hp, cost, reserve);
++        if (scores && score > scores[i]) scores[i] = score;
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+@@ -7163,11 +7164,18 @@
+             if (SGTacticalEarlyPressure(battler, move, info->monTypes) >= gBattleMons[battler].hp)
+                 score = 1 + score / 4;
+         }
++        if (scores && score > scores[i]) scores[i] = score;
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
+     return bestScore;
+ }
+ 
++static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
++                          const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
++{
++    return SGTacticalRankWithPlanScores(battler, foe, info, mask, slot, single, plan, NULL);
++}
++
+ static u32 SGTacticalRank(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single)
+ {
+@@ -7204,8 +7212,8 @@
+     return TRUE;
+ }
+ 
+-static bool32 SGTacticalSelectDouble(enum BattlerId battler, const struct ChooseMoveStruct *info,
+-                                     u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target)
++static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
++                                     u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+     u32 bestScore = 0;
+     u8 bestSlot = MAX_MON_MOVES, bestTarget = 4;
+@@ -7214,7 +7222,7 @@
+         if (!IsBattlerAlive(foe) || IsOnPlayerSide(foe))
+             continue;
+         u8 candidate = MAX_MON_MOVES;
+-        u32 score = SGTacticalRankWithPlan(battler, foe, info, mask, &candidate, FALSE, prior);
++        u32 score = SGTacticalRankWithPlanScores(battler, foe, info, mask, &candidate, FALSE, prior, scores ? scores[foe] : NULL);
+         if (candidate < MAX_MON_MOVES && score > bestScore)
+         {
+             bestScore = score;
+@@ -7226,6 +7234,8 @@
+             if ((mask & (1u << i)) || !info->currentPp[i]) continue;
+             u8 supportTarget = 4;
+             score = SGTacticalSupport(battler, foe, info->moves[i], info, mask, prior, &supportTarget);
++            if (supportTarget < 4 && IsBattlerAlive(supportTarget) && IsOnPlayerSide(supportTarget)
++                && scores && score > scores[supportTarget][i]) scores[supportTarget][i] = score;
+             if (score > bestScore && supportTarget < 4 && IsBattlerAlive(supportTarget)
+                 && IsOnPlayerSide(supportTarget))
+             {
+@@ -7239,6 +7249,84 @@
+         return FALSE;
+     *slot = bestSlot;
+     *target = bestTarget;
++    return bestScore;
++}
++
++static bool32 SGTacticalSelectDouble(enum BattlerId battler, const struct ChooseMoveStruct *info,
++                                     u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target)
++{
++    return SGTacticalSelectDoubleRank(battler, info, mask, prior, slot, target, NULL) != 0;
++}
++
++/* Patch90: adapt the native AI_DoubleBattle/GetAllyChosenMove partner-aware
++ * scoring pattern to player receipts. Unlike the native AI chooser, never
++ * change its shared context, targets, scores, random rolls or protect data.
++ * Evaluate at most three independent first actions and predict the second
++ * ally's response with the existing full tactical scorer. Only the first
++ * actor's native mask is authoritative; the partner is a PP-backed forecast,
++ * not a selection receipt. Keep direct rescue and modeled KOs unchanged. */
++static bool32 SGTacticalJointSelect(enum BattlerId actor, const struct ChooseMoveStruct *info,
++                                    u8 mask, u8 *slot, u8 *target)
++{
++    u32 candidates[4][4] = {{0}};
++    u32 baseline = SGTacticalSelectDoubleRank(actor, info, mask, NULL, slot, target, candidates);
++    if (!baseline) return FALSE;
++    enum BattlerId partner = actor ^ 2;
++    if (baseline >= 14500 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor)) return TRUE;
++    for (enum BattlerId i = 0; i < 4; i++)
++        if (!IsBattlerAlive(i) || GetActiveGimmick(i) != GIMMICK_NONE
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL) || gBattleMons[i].volatiles.multipleTurns
++            || gBattleMons[i].volatiles.rechargeTimer || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE) return TRUE;
++    if (gBattleMons[partner].status1 & (STATUS1_SLEEP | STATUS1_FREEZE | STATUS1_PARALYSIS)
++        || gBattleMons[partner].volatiles.confusionTurns || gBattleMons[partner].volatiles.encoreTimer
++        || SGTacticalTrait(partner, ABILITY_GORILLA_TACTICS)
++        || SGTacticalHeld(partner, HOLD_EFFECT_CHOICE_BAND) || SGTacticalHeld(partner, HOLD_EFFECT_CHOICE_SCARF)
++        || SGTacticalHeld(partner, HOLD_EFFECT_CHOICE_SPECS) || SGTacticalHeld(partner, HOLD_EFFECT_ASSAULT_VEST)
++        || gBattleMons[partner].volatiles.torment || gBattleMons[partner].volatiles.throatChopTimer
++        || gBattleMons[1].volatiles.imprison || gBattleMons[3].volatiles.imprison) return TRUE;
++    struct ChooseMoveStruct reply = {0};
++    GetBattlerTypes(partner, FALSE, reply.monTypes);
++    u8 replyMask = 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        reply.moves[i] = gBattleMons[partner].moves[i];
++        reply.currentPp[i] = gBattleMons[partner].pp[i];
++        if (!SGTacticalMovePPAvailable(partner, i)) replyMask |= 1u << i;
++    }
++    if (replyMask == (1u << MAX_MON_MOVES) - 1) return TRUE;
++    u32 best = 0;
++    u8 originalSlot = *slot, originalTarget = *target;
++    for (u32 n = 0; n < 3; n++)
++    {
++        u8 a = originalSlot, t = originalTarget;
++        if (n)
++        {
++            u32 next = 0;
++            for (u32 f = 0; f < 4; f++)
++                for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                    if (candidates[f][i] > next) { next = candidates[f][i]; a = i; t = f; }
++            if (!next || next * 4 < baseline * 3) break;
++        }
++        u32 independent = candidates[t][a];
++        candidates[t][a] = 0;
++        struct SGTacticalPlan proposal = {info->moves[a], t};
++        u8 responseSlot = MAX_MON_MOVES, responseTarget = 4;
++        u32 response = SGTacticalSupportReady(actor, proposal.move)
++            ? SGTacticalSelectDoubleRank(partner, &reply, replyMask, &proposal,
++                                         &responseSlot, &responseTarget, NULL) : 0;
++        /* A speculative response must not dominate an independently useful
++         * first action. Cap and discount its weight; require clear gain. */
++        if (response > 14500) response = 14500;
++        u32 combined = independent + response / 3;
++        if (!n || combined > best + 300)
++        {
++            best = combined;
++            *slot = a;
++            *target = t;
++        }
++    }
+     return TRUE;
+ }
+ 
+@@ -7355,8 +7443,13 @@
+     struct SGTacticalPlan plan;
+     const struct SGTacticalPlan *prior = SGDoubleTacticalPlan(battler, r, &plan) ? &plan : NULL;
+     u8 bestSlot, bestTarget;
+-    if (!SGTacticalSelectDouble(battler, info, r->unusableMask, prior, &bestSlot, &bestTarget))
+-        goto fallback;
++    /* Never project a partner who has already handed control to the player. */
++    struct SGDoubleReceipt *partnerReceipt = SGDoubleReceiptFor(battler ^ 2);
++    bool32 forecast = !prior && partnerReceipt && partnerReceipt->phase != SG_RECEIPT_MANUAL
++        && SGDoubleScope(battler ^ 2);
++    bool32 selected = forecast ? SGTacticalJointSelect(battler, info, r->unusableMask, &bestSlot, &bestTarget)
++        : SGTacticalSelectDouble(battler, info, r->unusableMask, prior, &bestSlot, &bestTarget);
++    if (!selected) goto fallback;
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+     SGDoubleNoticeRecord(battler, r, info->moves[bestSlot], bestTarget);
+     // Consume only selection provenance, not the distinct dialogue witness.
