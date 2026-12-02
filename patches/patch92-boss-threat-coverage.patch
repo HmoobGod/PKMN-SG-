@@ -1,0 +1,31 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5032,15 +5032,25 @@
+         {
+             enum Move m = gBattleMons[foe].moves[i];
+             if (!SGTacticalEnemyMoveAvailable(foe, i) || IsBattleMoveStatus(m)) continue;
+-            if (!SGTacticalThreatMove(foe, m, FALSE) || GetMoveEffect(m) != EFFECT_HIT) return FALSE;
++            /* Reuse the existing immediate threat model, including speed-based
++             * attacks seen in elite battles. Unknown or delayed alternatives
++             * still invalidate this comparison. Only discount power models
++             * independent of HP changes and alternate offensive stats. */
++            if (!SGTacticalThreatMove(foe, m, FALSE) || !SGTacticalImmediateEffect(m)) return FALSE;
++            enum BattleMoveEffects effect = GetMoveEffect(m);
++            bool32 stable = effect == EFFECT_HIT || effect == EFFECT_GYRO_BALL
++                || effect == EFFECT_ELECTRO_BALL || effect == EFFECT_RECOIL
++                || effect == EFFECT_RECOIL_IF_MISS || effect == EFFECT_ABSORB
++                || effect == EFFECT_RETURN || effect == EFFECT_FRUSTRATION
++                || effect == EFFECT_PSYSHOCK || effect == EFFECT_FACADE;
+             u32 now = SGTacticalDamage(foe, victim, m, enemy, types), after = now;
+             u32 cat = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL ? 0 : 1;
+-            if (lowered[cat] && !SGTacticalTrait(victim, ABILITY_UNAWARE)
++            if (stable && lowered[cat] && !SGTacticalTrait(victim, ABILITY_UNAWARE)
+                 && !SGTacticalRecoveryEarly(actor, foe, move, m))
+             {
+                 after = SGTacticalDamageRangePowerAttack(foe, victim, m, enemy, types,
+                     SGTacticalMovePower(foe, victim, m), lowered[cat]).high;
+-                if (GetMoveStrikeCount(m) == 2) after *= 2;
++                if (effect == EFFECT_HIT && GetMoveStrikeCount(m) == 2) after *= 2;
+                 if (after > now) after = now;
+             }
+             enum MoveTarget target = GetBattlerMoveTargetType(foe, m);
