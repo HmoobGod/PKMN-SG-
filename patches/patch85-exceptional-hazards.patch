@@ -1,0 +1,118 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2580,12 +2580,35 @@
+         || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
+         || gBattleOutcome != 0
+         || (fainted != 0 && fainted != 2) || (gAbsentBattlerFlags & 5)
+-        || gBattleMons[fainted].hp != 0 || !IsBattlerAlive(fainted ^ 2)
++        || gBattleMons[fainted].hp != 0
+         || (!IsBattlerAlive(1) && !IsBattlerAlive(3))
+         || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
+         || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
+         || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing)
+         return FALSE;
++    /* Patch85: the verified second owned faint was a native Future Sight
++     * notice after the first ally had already fainted in the action turn.
++     * Permit only this exact nonchoice printer, with both original party
++     * identities and both full-live automatic selection receipts intact.
++     * Do not admit absent slots, replacement UI, or other residual notices. */
++    if (!IsBattlerAlive(fainted ^ 2))
++    {
++        extern const u8 BattleScript_SGOwnedFaintNotice[];
++        enum BattlerId actor = gBattlerAttacker;
++        if (gBattleMons[fainted ^ 2].hp != 0 || gAbsentBattlerFlags != 0
++            || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++            || !gBattleTurnCounter || (u16)(gBattleTurnCounter - sSGDoubleNotice.turn) != 1
++            || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++            || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++            || gBattleScripting.battler != fainted || (actor != 1 && actor != 3)
++            || gBattleControllerExecFlags != (1u << actor) || gBattleCommunication[MSG_DISPLAY] != 1
++            || gMain.heldKeys || gMain.newKeys || !SGDelayedOwnedFaintSource(fainted, actor))
++            return FALSE;
++        for (u32 i = 0; i < 4; i += 2)
++            if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++                || GetMonData(&gPlayerParty[gBattlerPartyIndexes[i]], MON_DATA_HP) != 0)
++                return FALSE;
++    }
+     /* Residual end-turn faint script: the printer actor is the opposing
+      * source slot, not the owned victim. Only exact native Future Sight
+      * provenance may substitute for the old live-source witness. */
+@@ -6815,6 +6838,52 @@
+     return 1000 + (ratio - 100) * 30;
+ }
+ 
++/* Patch85: exceptional damage is not ordinary Attack/Sp. Atk pressure.
++ * Credit only timely direct denial of a PP-backed possible new attack;
++ * an already queued Future Sight is never removed from the budget. */
++static u32 SGTacticalExceptionalHazard(enum BattlerId actor, enum BattlerId foe, enum Move action)
++{
++    if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
++        || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe) || !IsBattlerAlive(actor)
++        || !IsBattlerAlive(foe) || !SGTacticalSupportReady(actor, action)) return 0;
++    for (u32 b = 0; b < 4; b++)
++        if (IsBattlerAlive(b) && (GetActiveGimmick(b) != GIMMICK_NONE
++            || SGTacticalTrait(b, ABILITY_TIME_SPIRAL))) return 0;
++    enum Type enemy[3]; GetBattlerTypes(foe, FALSE, enemy);
++    u32 best = 0;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        enum Move m = gBattleMons[foe].moves[i];
++        if (!SGTacticalEnemyMoveAvailable(foe, i) || m <= MOVE_NONE || m >= MOVES_COUNT
++            || GetBattlerMoveTargetType(foe, m) != TARGET_SELECTED
++            || SGTacticalRecoveryEarly(actor, foe, action, m)) continue;
++        enum BattleMoveEffects e = GetMoveEffect(m);
++        if (e != EFFECT_OHKO && e != EFFECT_FUTURE_SIGHT && e != EFFECT_LEVEL_DAMAGE) continue;
++        for (enum BattlerId victim = 0; victim < 4; victim += 2)
++        {
++            if (!IsBattlerAlive(victim) || gBattleMons[victim].volatiles.semiInvulnerable != STATE_NONE) continue;
++            enum Type types[3]; GetBattlerTypes(victim, FALSE, types);
++            enum Type type = GetMoveType(m);
++            if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY
++                || !SGTacticalTypeModifier(type, types)
++                || (type == TYPE_GROUND && (SGTacticalTrait(victim, ABILITY_LEVITATE)
++                    || SGTacticalTrait(victim, ABILITY_EARTH_EATER)))) continue;
++            u32 grade = 0;
++            if (e == EFFECT_OHKO && gBattleMons[foe].level >= gBattleMons[victim].level
++                && !SGTacticalTrait(victim, ABILITY_STURDY) && !gBattleMons[victim].volatiles.substitute)
++                grade = 1200; /* possible, not certain */
++            else if (e == EFFECT_FUTURE_SIGHT && gBattleStruct && !gBattleStruct->futureSight[victim].counter
++                && SGTacticalDamage(foe, victim, m, enemy, types) >= gBattleMons[victim].hp)
++                grade = 800;
++            else if (e == EFFECT_LEVEL_DAMAGE && gBattleMons[foe].level >= gBattleMons[victim].hp)
++                grade = 1000;
++            if (grade > best) best = grade;
++        }
++    }
++    return best;
++}
++
+ static u32 SGTacticalRankWithPlan(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan)
+ {
+@@ -6904,6 +6973,11 @@
+             score += SGTacticalTeamRescueBonus(battler, foe, move, range.low, fakeOut, plan);
+             score += SGTacticalJointCoverageBonus(battler, foe, move, range.low, fakeOut, plan);
+             score += SGTacticalActorUrgency(battler, foe, move, range.low);
++            if (range.low >= gBattleMons[foe].hp && SGTacticalAccuracy(battler, foe, move) == 100
++                && !gBattleMons[foe].volatiles.substitute && !SGTacticalTrait(foe, ABILITY_STURDY)
++                && !SGTacticalTrait(foe, ABILITY_DISGUISE) && !SGTacticalTrait(foe, ABILITY_ICE_FACE)
++                && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH) && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND))
++                score += SGTacticalExceptionalHazard(battler, foe, move);
+         }
+         if (redirectRisk)
+         {
+@@ -6970,6 +7044,13 @@
+             u32 combo = SGTacticalSleepHealGrade(battler, foe, move, plan);
+             if (combo > score) score = combo;
+             score = SGTacticalTeamDropGrade(battler, foe, move, score, plan);
++            if (GetMoveEffect(move) == EFFECT_NON_VOLATILE_STATUS
++                && GetMoveNonVolatileStatus(move) == MOVE_EFFECT_SLEEP
++                && SGTacticalAccuracy(battler, foe, move) == 100 && score < 14500)
++            {
++                u32 boosted = score + SGTacticalExceptionalHazard(battler, foe, move);
++                score = boosted < 14500 ? boosted : 14500;
++            }
+         }
+         score = SGTacticalCoordinate(battler, foe, move, score, plan);
+         if (!single && score)
