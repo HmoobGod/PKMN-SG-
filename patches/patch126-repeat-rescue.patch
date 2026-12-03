@@ -1,0 +1,52 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3636,6 +3636,13 @@
+     if (SGTacticalTrait(battler, ABILITY_INFILTRATOR) || SGTacticalTrait(battler, ABILITY_VOIDTOUCH)
+         || (SGTacticalTrait(battler, ABILITY_TIDAL_DEITY) && gBattleMons[battler].hp == gBattleMons[battler].maxHP))
+         screen = UQ_4_12(1.0);
++    /* A native pre-hit barrier breaker must not receive the screen's
++     * reduction in our incoming-damage estimate. */
++    if (!IsOnPlayerSide(battler) && screen != UQ_4_12(1.0))
++        for (u32 i = 0; i < GetMoveAdditionalEffectCount(move); i++)
++            if (GetMoveAdditionalEffectById(move, i)->moveEffect == MOVE_EFFECT_BREAK_SCREEN
++                && GetMoveAdditionalEffectById(move, i)->preAttackEffect)
++                screen = UQ_4_12(1.0);
+     screen = SGTacticalOther(battler, foe, modifier, screen);
+     /* Native Guardian reduces direct damaging hits by 15%. Raw trait
+      * detection may see a suppressed ability: discount only player damage
+@@ -6611,7 +6618,6 @@
+         || gBattleMons[actor].volatiles.healBlock || gBattleMons[partner].volatiles.healBlock
+         || gBattleMons[partner].volatiles.substitute
+         || !SGTacticalReachable(actor, partner, move)
+-        || gLastMoves[actor] == MOVE_HEAL_PULSE || gLastMoves[actor] == MOVE_FLORAL_HEALING
+         || !SGTacticalTeamFollowup(actor, foe) || !SGTacticalSupportReady(actor, move)
+         || !SGTacticalAllyHealSafe(actor, partner)) return 0;
+     if (plan && (plan->move == MOVE_PROTECT || plan->move == MOVE_HEAL_PULSE || plan->move == MOVE_FLORAL_HEALING
+@@ -6626,11 +6632,16 @@
+      * Mega Launcher or Grassy Terrain will still apply on execution. */
+     u32 healed = hp + maxHP / 2;
+     u32 late = SGTacticalAllyLatePressure(actor, partner, move, types);
+-    if (incoming >= hp && incoming < healed && late < maxHP)
++    bool32 repeat = gLastMoves[actor] == MOVE_HEAL_PULSE || gLastMoves[actor] == MOVE_FLORAL_HEALING;
++    if (incoming >= hp && incoming < healed && late < maxHP
++        && (!repeat || (SGTacticalComboThreatKnown(1, TRUE) && SGTacticalComboThreatKnown(3, TRUE))))
+     {
+         *target = partner;
+         return 15600;
+     }
++    /* Consecutive targeted healing is justified only by a fresh modeled
++     * survival crossover, not by a speculative setup or reserve benefit. */
++    if (repeat) return 0;
+     u32 preventive = 0;
+     u32 due = SGTacticalPendingDamage(partner), pending = SGTacticalPendingDamageWithin(partner, 2);
+     if (incoming < hp && incoming >= due && pending >= due)
+@@ -6815,7 +6826,8 @@
+ {
+     enum BattlerId partner = battler ^ 2;
+     if (move == MOVE_NONE || move >= MOVES_COUNT || !IsBattleMoveStatus(move)
+-        || gLastMoves[battler] == move || !IsBattlerAlive(battler) || !IsBattlerAlive(foe)) return 0;
++        || (gLastMoves[battler] == move && move != MOVE_HEAL_PULSE && move != MOVE_FLORAL_HEALING)
++        || !IsBattlerAlive(battler) || !IsBattlerAlive(foe)) return 0;
+     if (move == MOVE_HEAL_PULSE || move == MOVE_FLORAL_HEALING)
+         return SGTacticalAllyHeal(battler, foe, move, plan, target);
+     if (move == MOVE_LIFE_DEW)
