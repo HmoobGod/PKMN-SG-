@@ -1,0 +1,14 @@
+--- a/owner_select.h
++++ b/owner_select.h
+@@ -148,7 +148,10 @@
+ static bool oc_end_callback(uint32_t cb){return cb==OC_SWITCH_END||cb==OC_SWITCH_SOUND_END;}
+ static bool oc_switch_complete(const OCView*v,const OCView*p){
+  unsigned bit=1u<<oc_b;
+- return oc_end_callback(p->ctl)&&v->ctl==OC_PLAYER_RUN&&p->command==5&&v->command==5&&p->action==oc_native&&v->action==oc_native&&oc_active(p)&&oc_active(v)&&p->cb==RP_BATTLE&&v->cb==RP_BATTLE&&p->scope&&v->scope&&oc_neutral(p)&&oc_neutral(v)&&!p->other_hold&&!v->other_hold&&p->res==v->res&&p->bs==v->bs&&p->turn==v->turn&&p->absent==v->absent&&!memcmp(p->indices,v->indices,sizeof v->indices)&&p->exec&bit&&v->exec==(p->exec&~bit);
++ /* Native clean-shiny/substitute callback dispatches to SoundAndEnd.
++  * In a single sampled frame native completion may already clear exec.
++  * Admit this predecessor only at the exact adjacent completion gate. */
++ return (oc_end_callback(p->ctl)||p->ctl==0x0806a9f9u)&&v->ctl==OC_PLAYER_RUN&&p->command==5&&v->command==5&&p->action==oc_native&&v->action==oc_native&&oc_active(p)&&oc_active(v)&&p->cb==RP_BATTLE&&v->cb==RP_BATTLE&&p->scope&&v->scope&&oc_neutral(p)&&oc_neutral(v)&&!p->other_hold&&!v->other_hold&&p->res==v->res&&p->bs==v->bs&&p->turn==v->turn&&p->absent==v->absent&&!memcmp(p->indices,v->indices,sizeof v->indices)&&p->exec&bit&&v->exec==(p->exec&~bit);
+ }
+ /* Called once per contiguous neutral snapshot after command33. 0=wait,
+  * 1=completion, 2=first fresh response, -1=reject. */
