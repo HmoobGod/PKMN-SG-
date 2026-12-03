@@ -1,0 +1,52 @@
+--- a/trainer_continue.h
++++ b/trainer_continue.h
+@@ -54,6 +54,41 @@
+  fc_started=false;fc_watch_enabled=false;oc_used=false;replacement_probe_used=false;oc_ready_frame=0;oc_ready_bs=0;memset(&oc_ready,0,sizeof oc_ready);oc_resume_frame=0;
+  printf("FULL_REPLACEMENT_PAUSE %lu completed %u battler %u\n",frame,oc_completed,v.battler);return true;
+ }
++/* Permit only native opponent command21 completion while an exact owned
++ * replacement is pending. This function cannot emit any nonzero key. */
++static bool fc_drain_concurrent(Sample*s){
++ RPView v; if(!fc_started||fc_terminal||!replacement_sample(&v))return false;
++ unsigned own=v.battler,bit=1u<<own,other=v.exec&~bit;
++ if(!(v.exec&bit)||(other!=2u&&other!=8u)||v.controller!=RP_OPEN)return false;
++ unsigned foe=other==2u?1u:3u;
++ RPView sole=v;sole.exec=bit; /* use original non-exec admission conditions only */
++ if(!rp_scope(&sole)||s->choice||s->starttask||s->keys||!fc_keys_clear()||s->cb!=BATTLE_MAIN||r32(0x02001abc)!=fc_bs||v.resources!=fc_res||r32(0x03002e44+4*foe)!=0x08060db1u||r8(0x030001a4+foe)!=3||r8(fc_res+16+512*foe)!=21||r8(fc_res+17+512*foe)!=1||r16(0x020390f8+96*v.indices[own/2]+82)!=0)return false;
++ for(unsigned j=0;j<6;j++)if(memcmp(v.party+96*j,fc_ids[j],8))return false;
++ unsigned turn=r16(0x02001d40),absent=r8(0x02001d42);uint32_t indices0=r32(0x02001b5c),indices1=r32(0x02001b60);
++ unsigned char before[5];memcpy(before,guest(fc_res+2064+512*foe,5),5);
++ printf("CONCURRENT_BEGIN %lu owned %u foe %u exec %u turn %u\n",frame,own,foe,v.exec,turn);
++ unsigned char req[44], foe_req[44];memcpy(req,guest(fc_res+16+512*own,44),44);memcpy(foe_req,guest(fc_res+16+512*foe,44),44);
++ for(unsigned age=0;age<60&&fc_steps<FC_LIMIT;age++){
++  setkeys(core,0);uint32_t old=u32(board()+0x14d8);runframe(core);setkeys(core,0);if(u32(board()+0x14d8)!=old+1)die("concurrent frame delta");frame++;fc_steps++;
++  trace();trace_single();trace_enemy();tactical32_capture();*s=sample();guardlog(s);
++  RPView after;const unsigned char*ret=guest(fc_res+2064+512*foe,5);
++  if(!replacement_sample(&after)||after.cb!=RP_BATTLE||s->cb!=BATTLE_MAIN||after.battler!=own||after.controller!=RP_OPEN||after.resources!=fc_res||r32(0x02001abc)!=fc_bs||!fc_keys_clear()||s->choice||s->starttask||r16(0x02001d40)!=turn||r8(0x02001d42)!=absent||r32(0x02001b5c)!=indices0||r32(0x02001b60)!=indices1||memcmp(after.party,v.party,576)||!ret||memcmp(req,guest(fc_res+16+512*own,44),44)||memcmp(foe_req,guest(fc_res+16+512*foe,44),44)||residual_owned.hit||residual_mixed.hit||residual_exp.hit||fc_watch_hit){
++   fc_stop("concurrent context mismatch");guardlog(s);return true;
++  }
++  printf("CONCURRENT_TICK %lu exec %u ret %u %u\n",frame,after.exec,ret[0],ret[1]);
++  if(after.exec==bit&&rp_scope(&after)&&ret[0]==33&&ret[1]<6&&memcmp(ret,before,5)){
++   printf("CONCURRENT_DONE %lu owned %u foe %u exec %u native_choice %u\n",frame,own,foe,after.exec,ret[1]);
++   if(!fc_pause_replacement(s)){fc_stop("concurrent sole owner admission");guardlog(s);}else guardlog(s);
++   return true;
++  }
++  RPView check=after;check.exec=bit;
++  if(after.exec!=v.exec||!rp_scope(&check)||r32(0x03002e44+4*foe)!=0x08060db1u||memcmp(ret,before,5)){
++   fc_stop("concurrent native completion mismatch");guardlog(s);return true;
++  }
++ }
++ fc_stop("concurrent deadline");guardlog(s);
++ return true;
++}
+ static void trainer_continue(void){
+  if(fc_terminal||!fc_authorized()||!oc_resume_frame||gate.phase!=HOLD){fc_stop("admission");return;}
+  Sample s=sample();
+@@ -69,6 +104,7 @@
+   setkeys(core,0);uint32_t old=u32(board()+0x14d8);runframe(core);setkeys(core,0);if(u32(board()+0x14d8)!=old+1)die("full frame delta");frame++;fc_steps++;
+   trace();trace_single();trace_enemy();tactical32_capture();s=sample();
+   if(fc_pause_replacement(&s)){guardlog(&s);return;}
++  if(fc_drain_concurrent(&s))return;
+   bool valid=fc_scope(&s,&gate);if(valid){if(!s.in&&s.outcome==1){gate.phase=TRAINER_RETURN;if(s.cb==FIELD&&s.cb1==FIELD1&&!s.locked&&!s.fading&&!s.transition&&settled(&s)&&s.trainerflag){if(++gate.stable>=STABLE)gate.phase=SAVE_READY;}else gate.stable=0;}manual_input_hold(&s);}else gate.phase=HOLD;
+   guardlog(&s);printf("FK %lu",frame);for(unsigned j=0;j<5;j++)printf(" %u",r16(0x030055e8+2*j));puts("");
+   if(s.in&&s.cb==BATTLE_MAIN){
