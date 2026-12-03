@@ -1,0 +1,35 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5648,6 +5648,19 @@
+     return speed && other >= speed && speed * numerator / denominator > other;
+ }
+ 
++/* Patch116: offensive setup needs a safe follow-up action, not just a
++ * repetition of today's pressure. Pending hits belong to the combined
++ * horizon once; the next-pressure model excludes them. Unknown estimates
++ * must not create a new setup opportunity. Strictly positive HP required. */
++static bool32 SGTacticalSetupHorizonSafe(u32 hp, u32 incoming, u32 next,
++                                         u32 due, u32 pending)
++{
++    if (!hp || incoming >= hp || incoming >= 65535 || next >= 65535
++        || incoming < due || pending < due) return FALSE;
++    u32 left = hp - incoming;
++    return next < left && pending - due < left - next;
++}
++
+ /* Bounded three-action setup payoff: current hit estimates scaled by
+  * native stage ratios, no hypothetical writes or future RNG. Only reward
+  * a modeled improvement when current pressure permits three actions. */
+@@ -6838,6 +6851,12 @@
+      * ordinary incoming estimate may already exhaust the user's HP. */
+     if (gBattleStruct && gBattleStruct->futureSight[battler].counter > 1
+         && SGTacticalPendingDamageWithin(battler, 3) + incoming >= hp) return 0;
++    /* Ordinary offensive setup must leave enough modeled HP to act again.
++     * Keep the separately justified speed-flip KO exception above intact.
++     * Defensive screens, Tailwind and recovery do not use this veto. */
++    if ((move == MOVE_SWORDS_DANCE || move == MOVE_CALM_MIND || move == MOVE_DRAGON_DANCE)
++        && !SGTacticalSetupHorizonSafe(hp, incoming, SGTacticalNextPressure(battler, info->monTypes),
++            SGTacticalPendingDamage(battler), SGTacticalPendingDamageWithin(battler, 2))) return 0;
+     if (move == MOVE_SWORDS_DANCE && effect == EFFECT_ATTACK_UP_2 && physical > special
+         && gBattleMons[battler].statStages[STAT_ATK] <= DEFAULT_STAT_STAGE) return 6400 + SGTacticalSetupBonus(battler, STAT_ATK, 2, physical, foeHP, incoming);
+     if (move == MOVE_CALM_MIND && effect == EFFECT_CALM_MIND && special > physical
