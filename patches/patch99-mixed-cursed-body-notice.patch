@@ -1,0 +1,70 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2473,6 +2473,47 @@
+         && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
+ }
+ 
++/* Patch99: finish only the exact native Cursed Body notification after
++ * a receipt-backed owned attack with a fainted partner. */
++bool32 SGReconstructionMixedCursedBodyScope(enum BattlerId printer)
++{
++    enum BattlerId actor = gBattlerAttacker, foe = gBattlerTarget;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
++        || (actor != 0 && actor != 2) || printer != actor || (foe != 1 && foe != 3)
++        || gAbsentBattlerFlags != (1u << (actor ^ 2))
++        || gBattleMons[actor ^ 2].hp != 0 || !IsBattlerAlive(actor)
++        || !IsBattlerAlive(foe) || !IsBattlerAlive(foe ^ 2)
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]
++        || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || !InBattleRunningActions() || gBattlescriptCurrInstr != BattleScript_CursedBodyActivates + 8
++        || gBattleControllerExecFlags != (1u << actor) || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
++        return FALSE;
++    for (u32 i = 0; i < 4; i++)
++    {
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || GetActiveGimmick(i) != GIMMICK_NONE
++            || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    }
++    if (GetMonData(&gPlayerParty[gBattlerPartyIndexes[actor ^ 2]], MON_DATA_HP) != 0)
++        return FALSE;
++    enum Move move = sSGDoubleNotice.move[actor / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove || move != gChosenMove
++        || sSGDoubleNotice.target[actor / 2] != foe || IsBattleMoveStatus(move)
++        || gBattleMons[actor].volatiles.disabledMove != move || !gBattleMons[actor].volatiles.disableTimer)
++        return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[actor];
++    return buffer[0] == CONTROLLER_PRINTSTRING
++        && (buffer[2] | (buffer[3] << 8)) == STRINGID_CURSEDBODYDISABLED;
++}
++
+ bool32 SGReconstructionDoubleNoticeScope(bool32 victory)
+ {
+     if (!SGDoubleNoticeContext())
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -2268,6 +2268,8 @@
+ extern const u8 BattleScript_SGOwnedFaintNotice[];
+ #endif
+ 
++extern bool32 SGReconstructionMixedCursedBodyScope(enum BattlerId printer);
++
+ static bool32 SGDoubleNonChoicePrinter(enum BattlerId battler, u16 id)
+ {
+     switch (id)
+@@ -2277,6 +2279,8 @@
+     case STRINGID_INTROSENDOUT:
+         return SGReconstructionDoubleIntroScope(battler, id);
+ #endif
++    case STRINGID_CURSEDBODYDISABLED:
++        return SGReconstructionMixedCursedBodyScope(battler);
+     case STRINGID_BATTLERFAINTED:
+ #if SG_RECONSTRUCTION_OWNED_FAINT_NOTICE_ENABLED
+         if (gBattlerFainted == 0 || gBattlerFainted == 2)
