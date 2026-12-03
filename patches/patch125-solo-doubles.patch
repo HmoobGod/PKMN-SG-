@@ -1,0 +1,80 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2535,8 +2535,53 @@
+         && (buffer[2] | (buffer[3] << 8)) == STRINGID_CURSEDBODYDISABLED;
+ }
+ 
++/* A fresh receipt from the only remaining owned battler may witness this
++ * exact native action faint message. No replacement, EXP or victory admission. */
++static bool32 SGSoloOwnedActionFaint(bool32 ownedFaint)
++{
++    extern const u8 BattleScript_SGOwnedFaintNotice[];
++    enum BattlerId actor = gBattlerAttacker, fainted = gBattlerFainted;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.turn != gBattleTurnCounter
++        || (sSGDoubleNotice.selected != 1 && sSGDoubleNotice.selected != 4) || gBattleOutcome != 0
++        || actor >= 4 || fainted >= 4 || !IsBattlerAlive(actor) || gBattleMons[fainted].hp != 0
++        || gBattlerTarget != fainted || !InBattleRunningActions()
++        || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice || gBattleScripting.battler != fainted
++        || gBattleControllerExecFlags != (1u << actor) || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing) return FALSE;
++    enum BattlerId solo = sSGDoubleNotice.selected == 1 ? 0 : 2;
++    enum BattlerId partner = solo ^ 2;
++    if (gAbsentBattlerFlags != (1u << partner) || gBattleMons[partner].hp != 0
++        || sSGDoubleNotice.planLiveMask[solo / 2] != (0xF ^ (1u << partner))
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]) return FALSE;
++    for (u32 i = 0; i < 4; i++)
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || !SGDoubleGimmickAllowed(i) || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    if (GetMonData(&gPlayerParty[gBattlerPartyIndexes[partner]], MON_DATA_HP) != 0) return FALSE;
++    enum Move move = sSGDoubleNotice.move[solo / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT) return FALSE;
++    if (ownedFaint)
++    {
++        if (fainted != solo || !(actor & 1) || !IsBattlerAlive(actor ^ 2)
++            || !NoAliveMonsForPlayer() || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT
++            || IsBattleMoveStatus(gCurrentMove)) return FALSE;
++    }
++    else if (actor != solo || !(fainted & 1) || !IsBattlerAlive(fainted ^ 2)
++        || move != gCurrentMove || sSGDoubleNotice.target[solo / 2] != fainted || IsBattleMoveStatus(move)
++        || (GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++            && !((move == MOVE_SWIFT || move == MOVE_ROCK_SLIDE) && GetBattlerMoveTargetType(actor, move) == TARGET_BOTH))) return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[actor];
++    return buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
+ bool32 SGReconstructionDoubleNoticeScope(bool32 victory)
+ {
++    if (!victory && SGSoloOwnedActionFaint(FALSE)) return TRUE;
+     if (!SGDoubleNoticeContext())
+         return !victory && (SGMixedResidualFoeFaint() || SGMixedResidualStatusFoeFaint() || SGMixedActionFoeFaint());
+     if (victory)
+@@ -2734,6 +2779,7 @@
+  * issue a command, or retain permission after native party choice. */
+ bool32 SGReconstructionOwnedFaintNoticeScope(void)
+ {
++    if (SGSoloOwnedActionFaint(TRUE)) return TRUE;
+     enum BattlerId fainted = gBattlerFainted;
+     if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
+         || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
+@@ -7016,12 +7062,12 @@
+ }
+ 
+ /* Read-only equivalent of GetBattleMoveTarget's TARGET_BOTH branch.
+- * Do not call the native helper: it writes moveTarget. Only exact Rock Slide
+- * is admitted, with the live native anchor and no ally/field expansion. */
++ * Do not call the native helper: it writes moveTarget. Rock Slide and Swift
++ * are admitted, with the live native anchor and no ally/field expansion. */
+ static bool32 SGTacticalRockSlideAnchor(enum BattlerId actor, enum BattlerId foe, enum Move move)
+ {
+     if (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
+-        || move != MOVE_ROCK_SLIDE || GetMoveTarget(move) != TARGET_BOTH
++        || (move != MOVE_ROCK_SLIDE && move != MOVE_SWIFT) || GetMoveTarget(move) != TARGET_BOTH
+         || GetBattlerMoveTargetType(actor, move) != TARGET_BOTH || MoveMakesContact(move)
+         || !IsBattlerAlive(foe) || IsOnPlayerSide(foe)) return FALSE;
+     enum BattlerId anchor = GetOpposingSideBattler(actor);
