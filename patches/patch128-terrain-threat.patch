@@ -1,0 +1,20 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3472,6 +3472,17 @@
+         power = SGTacticalScaleThreat(power, 3, 2, 1024);
+     if (SGTacticalTrait(actor, ABILITY_WATER_BUBBLE) && type == TYPE_WATER)
+         power = SGTacticalScaleThreat(power, 2, 1, 1024);
++    /* Native Transistor boosts the attack stat. Model its positive factor
++     * separately from the terrain power bonus, only for enemy threats. */
++    if (type == TYPE_ELECTRIC && SGTacticalTrait(actor, ABILITY_TRANSISTOR))
++        power = SGTacticalScaleThreat(power, GetConfig(B_TRANSISTOR_BOOST) >= GEN_9 ? 13 : 15, 10, 1024);
++    /* Conservative terrain upper bound: the native engine checks grounding
++     * and active traits, but the read-only model must not query AI caches.
++     * Assume the positive boost when the matching terrain is active. */
++    if ((type == TYPE_ELECTRIC && (gFieldStatuses & STATUS_FIELD_ELECTRIC_TERRAIN))
++        || (type == TYPE_GRASS && (gFieldStatuses & STATUS_FIELD_GRASSY_TERRAIN))
++        || (type == TYPE_PSYCHIC && (gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)))
++        power = SGTacticalScaleThreat(power, B_TERRAIN_TYPE_BOOST >= GEN_8 ? 13 : 15, 10, 1024);
+     if (type == TYPE_ELECTRIC && gBattleMons[actor].volatiles.chargeTimer)
+         power = SGTacticalScaleThreat(power, 2, 1, 1024);
+     if (type == TYPE_STEEL && gBattleMons[actor].volatiles.overlock)
