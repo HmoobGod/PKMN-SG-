@@ -1,0 +1,115 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3392,6 +3392,68 @@
+     }
+ }
+ 
++/* Patch122: enemy survival estimates must include native positive power
++ * modifiers, not only raw stats. Raw traits may be suppressed; only raise
++ * the enemy threat budget, never player attack credit or native execution. */
++static u32 SGTacticalScaleThreat(u32 value, u32 numerator, u32 denominator, u32 cap)
++{
++    if (!value || !denominator || !cap) return 0;
++    if (value >= cap) return cap;
++    /* Callers use small native ratios, with a bounded input. */
++    u32 result = (value * numerator + denominator / 2) / denominator;
++    return result > cap ? cap : result;
++}
++
++static u32 SGTacticalEnemyPower(enum BattlerId actor, enum Move move, enum Type type, u32 power)
++{
++    if (IsOnPlayerSide(actor)) return power;
++    enum BattleMoveEffects effect = GetMoveEffect(move);
++    u32 base = power;
++    if (SGTacticalTrait(actor, ABILITY_TECHNICIAN) && base <= 60)
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (SGTacticalTrait(actor, ABILITY_RECKLESS) && (effect == EFFECT_RECOIL || effect == EFFECT_RECOIL_IF_MISS))
++        power = SGTacticalScaleThreat(power, 6, 5, 1024);
++    if (SGTacticalTrait(actor, ABILITY_TOUGH_CLAWS) && MoveMakesContact(move)
++        && !SGTacticalTrait(actor, ABILITY_LONG_REACH) && !SGTacticalActiveHeld(actor, HOLD_EFFECT_PROTECTIVE_PADS))
++        power = SGTacticalScaleThreat(power, 13, 10, 1024);
++    if (SGTacticalTrait(actor, ABILITY_STRONG_JAW) && IsBitingMove(move))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (SGTacticalTrait(actor, ABILITY_SHARPNESS) && IsSlicingMove(move))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (SGTacticalTrait(actor, ABILITY_IRON_FIST) && IsPunchingMove(move))
++        power = SGTacticalScaleThreat(power, 6, 5, 1024);
++    if (SGTacticalTrait(actor, ABILITY_MEGA_LAUNCHER) && IsPulseMove(move))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (SGTacticalTrait(actor, ABILITY_WATER_BUBBLE) && type == TYPE_WATER)
++        power = SGTacticalScaleThreat(power, 2, 1, 1024);
++    if (type == TYPE_ELECTRIC && gBattleMons[actor].volatiles.chargeTimer)
++        power = SGTacticalScaleThreat(power, 2, 1, 1024);
++    if (type == TYPE_STEEL && gBattleMons[actor].volatiles.overlock)
++        power = SGTacticalScaleThreat(power, 2, 1, 1024);
++    return power;
++}
++
++static u32 SGTacticalEnemyAttack(enum BattlerId actor, bool32 physical, u32 attack)
++{
++    if (IsOnPlayerSide(actor)) return attack;
++    if (physical && SGTacticalTrait(actor, ABILITY_HUGE_POWER))
++        attack = SGTacticalScaleThreat(attack, 2, 1, 65535);
++    if (physical && SGTacticalTrait(actor, ABILITY_PURE_POWER))
++        attack = SGTacticalScaleThreat(attack, 2, 1, 65535);
++    if (physical && SGTacticalTrait(actor, ABILITY_HUSTLE))
++        attack = SGTacticalScaleThreat(attack, 3, 2, 65535);
++    if (physical && SGTacticalTrait(actor, ABILITY_GUTS) && gBattleMons[actor].status1)
++        attack = SGTacticalScaleThreat(attack, 3, 2, 65535);
++    if (GetActiveGimmick(actor) != GIMMICK_DYNAMAX)
++    {
++        if (physical && SGTacticalTrait(actor, ABILITY_GORILLA_TACTICS))
++            attack = SGTacticalScaleThreat(attack, 3, 2, 65535);
++        if (SGTacticalActiveHeld(actor, physical ? HOLD_EFFECT_CHOICE_BAND : HOLD_EFFECT_CHOICE_SPECS))
++            attack = SGTacticalScaleThreat(attack, 3, 2, 65535);
++    }
++    return attack;
++}
++
+ static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
+ {
+@@ -3467,10 +3529,18 @@
+         || (type == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
+         || (modifier <= GetTypeModifier(TYPE_NORMAL, TYPE_NORMAL) && SGTacticalTrait(foe, ABILITY_WONDER_GUARD)))
+         return (struct SGTacticalRange){0};
++    power = SGTacticalEnemyPower(battler, move, type, power);
++    atk = SGTacticalEnemyAttack(battler, physical, atk);
+     u32 base = CalculateBaseDamage(power, atk, level, def);
+     if (base > 65535) base = 65535;
+     base = uq4_12_multiply_by_int_half_down(SGTacticalSpread(battler, foe, move), base);
+     base = uq4_12_multiply_by_int_half_down(SGTacticalWeather(battler, foe, type), base);
++    /* Native Scorched Field increases fire damage; do not assume its
++     * reductions for enemy forecasts, or enlarge our own attack credit. */
++    if (!IsOnPlayerSide(battler) && (gFieldStatuses & STATUS_FIELD_SCORCHED_FIELD)
++        && (type == TYPE_FIRE || move == MOVE_SCALD))
++        base = SGTacticalScaleThreat(base, move == MOVE_SCALD ? 6 : 11,
++            move == MOVE_SCALD ? 5 : 10, 65535);
+     /* Saturate extreme model values before fixed-point products. */
+     if (base > 65535) base = 65535;
+     uq4_12_t stab = SGTacticalType(ownTypes, type)
+@@ -5652,6 +5722,12 @@
+  * repetition of today's pressure. Pending hits belong to the combined
+  * horizon once; the next-pressure model excludes them. Unknown estimates
+  * must not create a new setup opportunity. Strictly positive HP required. */
++static bool32 SGTacticalFocusedSetupSafe(u32 hp, u32 maxHP, u32 incoming)
++{
++    if (!hp || hp > maxHP || maxHP >= 65535 || incoming >= hp) return FALSE;
++    return hp - incoming > (maxHP + 15) / 16;
++}
++
+ static bool32 SGTacticalSetupHorizonSafe(u32 hp, u32 incoming, u32 next,
+                                          u32 due, u32 pending)
+ {
+@@ -6809,6 +6885,12 @@
+         if (boostedPressure > incoming && boostedPressure >= hp) return 0;
+         incoming = boostedPressure;
+     }
++    /* Two active threats can concentrate on the setup user. Require an
++     * additional modest 1/16-max-HP margin for any offensive setup in
++     * doubles, including the special speed-flip path. No new move admission. */
++    if (ally && IsBattlerAlive(foe ^ 2)
++        && (move == MOVE_SWORDS_DANCE || move == MOVE_CALM_MIND || move == MOVE_DRAGON_DANCE)
++        && !SGTacticalFocusedSetupSafe(hp, maxHP, incoming)) return 0;
+     /* Dragon Dance can be useful outside the three-action setup horizon:
+      * if a faster foe threatens a two-action loss, a boost followed by a
