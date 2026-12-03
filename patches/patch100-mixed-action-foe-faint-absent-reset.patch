@@ -1,0 +1,23 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2443,7 +2443,7 @@
+         || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
+         || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
+         || (actor != 0 && actor != 2) || (foe != 1 && foe != 3)
+-        || gAbsentBattlerFlags != (1u << (actor ^ 2))
++        || (gAbsentBattlerFlags != 0 && gAbsentBattlerFlags != (1u << (actor ^ 2)))
+         || gBattleMons[actor ^ 2].hp != 0 || !IsBattlerAlive(actor)
+         || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
+         || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
+@@ -2463,6 +2463,11 @@
+             || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
+             return FALSE;
+     }
++    /* Native faint processing may clear the absent bit before this printer.
++     * Require the matching fainted partner in the actual party when it does. */
++    if (gAbsentBattlerFlags == 0
++        && GetMonData(&gPlayerParty[gBattlerPartyIndexes[actor ^ 2]], MON_DATA_HP) != 0)
++        return FALSE;
+     enum Move move = sSGDoubleNotice.move[actor / 2];
+     if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove
+         || sSGDoubleNotice.target[actor / 2] != foe || IsBattleMoveStatus(move)
