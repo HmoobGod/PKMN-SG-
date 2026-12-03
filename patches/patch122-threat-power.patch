@@ -113,3 +113,4 @@
 +        && !SGTacticalFocusedSetupSafe(hp, maxHP, incoming)) return 0;
      /* Dragon Dance can be useful outside the three-action setup horizon:
       * if a faster foe threatens a two-action loss, a boost followed by a
+      * faster modeled knockout can avoid the second hit. Account for residual
