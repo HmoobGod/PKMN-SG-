@@ -1,0 +1,87 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -4977,8 +4977,8 @@
+     return worst / 4; /* at most 25% preference; no guarantee or HP rewrite */
+ }
+ 
+-static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
+-                               const struct SGTacticalPlan *plan)
++static u32 SGTacticalPartnerHitAtAccuracy(enum BattlerId battler, enum BattlerId foe,
++                               const struct SGTacticalPlan *plan, u32 minimumAccuracy)
+ {
+     enum BattlerId partner = battler ^ 2;
+     if (plan == NULL || plan->target != foe || !IsBattlerAlive(partner)
+@@ -4990,10 +4990,18 @@
+         || SGTacticalChargeExposure(partner, foe, plan->move)
+         || SGTacticalSwitchExposure(partner, foe, plan->move) >= 30
+         || SGTacticalOffenseDropExposure(partner, plan->move) >= 15
+-        || SGTacticalAccuracy(partner, foe, plan->move) != 100) return 0;
++        || SGTacticalAccuracy(partner, foe, plan->move) < minimumAccuracy) return 0;
+     enum Type types[3];
+     GetBattlerTypes(partner, FALSE, types);
+     return SGTacticalPlainRange(partner, foe, plan->move, types).low;
++}
++
++/* Keep the original conservative partner-hit estimate for rescue, combined
++ * KO, status and other forecasts that require modeled perfect accuracy. */
++static u32 SGTacticalPartnerHit(enum BattlerId battler, enum BattlerId foe,
++                               const struct SGTacticalPlan *plan)
++{
++    return SGTacticalPartnerHitAtAccuracy(battler, foe, plan, 100);
+ }
+ 
+ /* Native absorption synergy: a PP-backed spread attack may heal its own
+@@ -5350,6 +5358,44 @@
+     return score;
+ }
+ 
++/* Patch108: a 90-99% modeled partner hit is not a guaranteed KO, but a
++ * strong low-roll projection against a weakened foe can still make a second
++ * attack redundant. Keep this preference separate from all KO/rescue proofs.
++ * It never rejects a legal action, alters PP, or predicts a successful roll. */
++static u32 SGTacticalLikelyCoveredTargetScore(enum BattlerId actor, enum BattlerId foe,
++                                      enum Move move, u32 score, const struct SGTacticalPlan *plan)
++{
++    if (!score || !plan || actor >= 4 || foe >= 4 || !IsOnPlayerSide(actor)
++        || IsOnPlayerSide(foe) || gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || !(gBattleTypeFlags & BATTLE_TYPE_TRAINER)
++        || (gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS))
++        || (gFieldStatuses & STATUS_FIELD_TRICK_ROOM) || plan->target != foe
++        || move <= MOVE_NONE || move >= MOVES_COUNT || IsBattleMoveStatus(move)
++        || GetMoveEffect(move) != EFFECT_HIT || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || !IsBattlerAlive(actor) || !IsBattlerAlive(actor ^ 2)
++        || !IsBattlerAlive(foe) || !IsBattlerAlive(foe ^ 2)
++        || plan->move <= MOVE_NONE || plan->move >= MOVES_COUNT
++        || gBattleMons[foe].volatiles.substitute || SGTacticalTrait(foe, ABILITY_STURDY)
++        || SGTacticalTrait(foe, ABILITY_DISGUISE) || SGTacticalTrait(foe, ABILITY_ICE_FACE)
++        || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH) || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND)) return score;
++    enum BattlerId partner = actor ^ 2;
++    u32 accuracy = SGTacticalAccuracy(partner, foe, plan->move);
++    if (accuracy < 90 || accuracy >= 100
++        || SGTacticalRecoveryEarly(partner, actor, plan->move, move)
++        || !SGTacticalSupportReady(partner, plan->move)) return score;
++    bool32 pp = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[partner].moves[i] == plan->move && SGTacticalEnemyMoveAvailable(partner, i)) pp = TRUE;
++    if (!pp) return score;
++    u32 hp = SGTacticalFocusHP(foe);
++    u32 low = SGTacticalPartnerHitAtAccuracy(actor, foe, plan, 90);
++    if (!hp || low < hp) return score;
++    /* A comfortable damage margin permits a larger preference, but still
++     * leaves at least 31% of the score. Near-threshold coverage is weaker. */
++    u32 discount = low / 2 >= hp ? accuracy - 30 : 40;
++    return 1 + (score - 1) * (100 - discount) / 100;
++}
++
+ /* A possible earlier partner KO is sufficient for a risk forecast, not
+  * for crediting a guaranteed KO. Use the high estimate and uncertain order
+  * for the alternate target's contact cost. The receipt and native target
+@@ -7329,6 +7375,8 @@
+             if (otherCost > cost) cost = otherCost;
+         }
+         score = SGTacticalCostScore(score, gBattleMons[battler].hp, cost, reserve);
++        if (!single && !spread && !fakeOut && !redirectRisk && !chargeRisk && !vacancy)
++            score = SGTacticalLikelyCoveredTargetScore(battler, foe, move, score, plan);
+         if (scores && score > scores[i]) scores[i] = score;
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
