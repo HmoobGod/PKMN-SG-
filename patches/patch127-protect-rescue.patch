@@ -1,0 +1,38 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -6909,8 +6909,24 @@
+     {
+         /* Never stall alone or protect twice in a row. The partner must already
+          * have a credible attack that can remove a threatening foe. */
+-        if (!ally || hp * 2 > maxHP || incoming < hp || partnerHit < foeHP
++        if (!ally || incoming < hp || partnerHit < foeHP
+             || SGTacticalPendingDamage(battler) || SGTacticalConfusionHit(battler) + SGTacticalResidualCost(battler) >= hp) return 0;
++        /* A lethal hit can threaten a healthy ally as well. Only extend the
++         * existing Protect policy when a committed partner hit can remove
++         * enough pressure, the user has no direct KO, and the modeled move
++         * order and all damaging alternatives are understood. */
++        if (hp * 2 > maxHP)
++        {
++            struct SGTacticalThreat threat = SGTacticalReadThreat(foe, battler);
++            u32 removed = threat.physical > threat.special ? threat.physical : threat.special;
++            if (incoming >= 65535 || !threat.known || !removed || removed > incoming
++                || incoming - removed >= hp || direct >= foeHP
++                || partnerHit < SGTacticalFocusHP(foe) || !plan
++                || !SGTacticalSupportReady(battler, move)
++                || !SGTacticalSupportReady(partner, plan->move)
++                || SGTacticalBeforeThreats(partner, foe, plan->move)
++                || !SGTacticalComboThreatKnown(1, FALSE) || !SGTacticalComboThreatKnown(3, FALSE)) return 0;
++        }
+         for (enum BattlerId enemy = 1; enemy < gBattlersCount && enemy < 4; enemy += 2)
+         {
+             if (!IsBattlerAlive(enemy)) continue;
+@@ -6918,7 +6934,8 @@
+             {
+                 enum Move hit = gBattleMons[enemy].moves[i];
+                 if (SGTacticalEnemyMoveAvailable(enemy, i) && SGTacticalThreatMove(enemy, hit, FALSE)
+-                    && MoveIgnoresProtect(hit)) return 0;
++                    && (MoveIgnoresProtect(hit) || (hp * 2 > maxHP
++                        && SGTacticalTrait(enemy, ABILITY_UNSEEN_FIST) && MoveMakesContact(hit)))) return 0;
+             }
+         }
+         return 10000;
