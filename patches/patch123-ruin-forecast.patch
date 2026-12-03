@@ -1,0 +1,49 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3454,6 +3454,25 @@
+     return attack;
+ }
+ 
++/* Patch123: use the native active Ruin field predicate. Lower the
++ * modeled defense only for enemy threat and lower modeled offense only
++ * for player damage credit; do not grant speculative offensive benefit.
++ * Native suppression/Ability Shield and the affected holder exemption
++ * remain authoritative. The complete damage model is still approximate. */
++static bool32 IsRuinStatusActive(u32 fieldEffect);
++
++static u32 SGTacticalRuinStat(u32 stat, bool32 active, bool32 exempt)
++{
++    if (!stat || !active || exempt) return stat;
++    u32 reduced = uq4_12_multiply_by_int_half_down(UQ_4_12(0.75), stat);
++    return reduced ? reduced : 1;
++}
++
++static bool32 SGTacticalUsesDefense(bool32 physical, bool32 psyshock, bool32 wonderRoom)
++{
++    return (physical || psyshock) != wonderRoom;
++}
++
+ static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
+ {
+@@ -3531,6 +3550,20 @@
+         return (struct SGTacticalRange){0};
+     power = SGTacticalEnemyPower(battler, move, type, power);
+     atk = SGTacticalEnemyAttack(battler, physical, atk);
++    if (!IsOnPlayerSide(battler))
++    {
++        bool32 usesDefense = SGTacticalUsesDefense(physical, effect == EFFECT_PSYSHOCK,
++            !!(gFieldStatuses & STATUS_FIELD_WONDER_ROOM));
++        def = SGTacticalRuinStat(def,
++            IsRuinStatusActive(usesDefense ? VOLATILE_SWORD_OF_RUIN : VOLATILE_BEADS_OF_RUIN),
++            usesDefense ? gBattleMons[foe].volatiles.swordOfRuin : gBattleMons[foe].volatiles.beadsOfRuin);
++    }
++    else
++    {
++        atk = SGTacticalRuinStat(atk,
++            IsRuinStatusActive(physical ? VOLATILE_TABLETS_OF_RUIN : VOLATILE_VESSEL_OF_RUIN),
++            physical ? gBattleMons[battler].volatiles.tabletsOfRuin : gBattleMons[battler].volatiles.vesselOfRuin);
++    }
+     u32 base = CalculateBaseDamage(power, atk, level, def);
+     if (base > 65535) base = 65535;
+     base = uq4_12_multiply_by_int_half_down(SGTacticalSpread(battler, foe, move), base);
