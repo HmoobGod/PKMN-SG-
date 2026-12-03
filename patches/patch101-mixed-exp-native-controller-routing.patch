@@ -1,0 +1,40 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2614,6 +2614,7 @@
+ bool32 SGReconstructionMixedActionExpScope(void)
+ {
+     enum BattlerId actor = gBattlerAttacker, foe = gBattlerFainted;
++    enum BattlerId printer = gBattleStruct != NULL ? gBattleStruct->expGetterBattlerId : 0;
+     if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
+         || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
+         || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
+@@ -2632,7 +2633,7 @@
+         || gBattleScripting.getexpState != 3
+         || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
+         || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
+-        || gBattleStruct->expGetterBattlerId != actor || gBattleControllerExecFlags != (1u << actor)
++        || (printer != 0 && printer != 2) || gBattleControllerExecFlags != (1u << printer)
+         || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
+         return FALSE;
+     for (u32 i = 0; i < 4; i++)
+@@ -2662,10 +2663,19 @@
+     struct Pokemon *mon = &gPlayerParty[slot];
+     if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon))
+         return FALSE;
+-    const u8 *buffer = gBattleResources->bufferA[actor];
++    const u8 *buffer = gBattleResources->bufferA[printer];
+     if (buffer[0] != CONTROLLER_PRINTSTRING)
+         return FALSE;
+     u16 id = buffer[2] | (buffer[3] << 8);
++    /* Native GiveExp selects controller 0 for a bench recipient when
++     * absent flags have already been cleared, even if owned actor 2 made
++     * the KO and the matching partner in slot 0 is still fainted. Only
++     * admit that exact team EXP announcement; never a choice or new award. */
++    if (printer != actor
++        && (actor != 2 || printer != 0 || gAbsentBattlerFlags != 0
++            || slot == gBattlerPartyIndexes[0] || slot == gBattlerPartyIndexes[2]
++            || id != STRINGID_TEAMGAINEDEXP))
++        return FALSE;
+     if (id == STRINGID_PKMNGAINEDEXP)
+         return (gBattleStruct->expSentInMons & (1u << slot))
+             || MonHasItemHoldEffect(mon, HOLD_EFFECT_EXP_SHARE);
