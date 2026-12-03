@@ -1,0 +1,57 @@
+--- a/boss_save.h
++++ b/boss_save.h
+@@ -4,8 +4,9 @@
+ static unsigned bs_stage,bs_steps,bs_down,bs_release_key;
+ static unsigned long bs_release_frame;
+ static bool bs_finished,bs_fail;
++/* Exact pre-rival field checkpoint, no battle or scripted choice. */
+ static bool bs_identity(const Sample*s){
+- if(!s->valid||s->cb!=FIELD||s->cb1!=FIELD1||s->in||s->transition||s->fading||s->mapg||s->mapn!=26||s->x!=64||s->y!=16||!settled(s)||s->party!=6||s->trainer!=333||!s->trainerflag||s->flags!=TRAINER||s->outcome!=1||s->saved!=TRAINER_END||(s->counter!=112&&s->counter!=113))return false;
++ if(!s->valid||s->cb!=FIELD||s->cb1!=FIELD1||s->in||s->transition||s->fading||s->mapg!=24||s->mapn!=25||s->x!=14||s->y!=24||!settled(s)||s->party!=6||s->trainer!=0||!s->trainerflag||s->flags||s->outcome||(s->counter!=113&&s->counter!=114))return false;
+  const unsigned char*p=guest(0x020390f8,576);if(!p)return false;
+  for(unsigned i=0;i<6;i++)if(memcmp(p+96*i,fc_ids[i],8))return false;
+  return true;
+@@ -15,7 +16,10 @@
+ static void bs_stop(void){bs_fail=true;setkeys(core,0);puts("BOSS_SAVE_HOLD");}
+ static void bs_command(const char*line){
+  Sample s=sample();unsigned n=0,k=0;char extra;
+- if(bs_fail||!fc_won||!fc_terminal||!bs_identity(&s)){bs_stop();goto end;}
++ const char *auth=getenv("SG_PATCH98_FIELD_SAVE_AUTHORIZED");
++ if(!auth||strcmp(auth,"yes")||bs_fail){bs_stop();goto end;}
++ if(bs_stage==0 && !bs_steps){const unsigned char *p=guest(0x020390f8,576);if(!p){bs_stop();goto end;}for(unsigned i=0;i<6;i++)memcpy(fc_ids[i],p+96*i,8);}
++ if(!bs_identity(&s)){bs_stop();goto end;}
+  /* Only the exact previous admitted one-frame menu pulse may leave a key latch.
+   * Consume one neutral frame, never a second key, before normal menu admission. */
+  if(!fc_keys_clear()){
+@@ -29,18 +33,18 @@
+  }
+  bs_release_key=0;
+  if(!strcmp(line,"boss-save-export\n")){
+-  if(!bs_finished||bs_stage!=4||s.counter!=113||!bs_field(&s)){bs_stop();goto end;}
++  if(!bs_finished||bs_stage!=4||s.counter!=114||!bs_field(&s)){bs_stop();goto end;}
+   void*a=NULL,*b=NULL;size_t an=clone(core,&a),bn=clone(core,&b);if(an!=131072||bn!=an||!a||!b||memcmp(a,b,an))die("clone");writefile("export.sav",a,an);free(a);free(b);puts("BOSS_NATIVE_EXPORT");goto end;
+  }
+  if(bs_finished){bs_stop();goto end;}
+  if(sscanf(line,"boss-save-key %u %c",&k,&extra)==1){
+   n=1;
+-  if(bs_stage==0&&k==8&&s.counter==112&&bs_field(&s)&&!s.menu&&!s.savecb){bs_stage=1;}
+-  else if(bs_stage==1&&s.counter==112&&s.menu==MENU_INPUT&&!s.savecb&&s.starttask&&!s.choice&&s.cursor<s.numactions&&s.numactions<=10){
++  if(bs_stage==0&&k==8&&s.counter==113&&bs_field(&s)&&!s.menu&&!s.savecb){bs_stage=1;}
++  else if(bs_stage==1&&s.counter==113&&s.menu==MENU_INPUT&&!s.savecb&&s.starttask&&!s.choice&&s.cursor<s.numactions&&s.numactions<=10){
+    if(k==1&&s.action==SAVE_ACTION)bs_stage=2;
+    else if(k==128&&s.action!=SAVE_ACTION&&bs_down++<9){}
+    else{bs_stop();goto end;}
+-  }else if(bs_stage==2&&k==1&&s.counter==112&&s.menu==SAVE_CALLBACK&&s.savecb==SAVE_CONFIRM&&s.yescursor==0){bs_stage=3;}
++  }else if(bs_stage==2&&k==1&&s.counter==113&&s.menu==SAVE_CALLBACK&&s.savecb==SAVE_CONFIRM&&s.yescursor==0){bs_stage=3;}
+   else{bs_stop();goto end;}
+  }else if(sscanf(line,"boss-save-wait %u %c",&n,&extra)==1&&n&&n<=600&&bs_stage>0){k=0;}
+  else {bs_stop();goto end;}
+@@ -50,7 +54,7 @@
+   if(k){bs_release_key=k;bs_release_frame=frame;}
+   printf("BS %lu %u %u %u %08x %08x %u %u\n",frame,bs_stage,k,s.counter,s.menu,s.savecb,s.cursor,s.yescursor);guardlog(&s);
+   if(!bs_identity(&s)){bs_stop();break;}
+-  if(bs_stage==3&&s.counter==113&&bs_field(&s)&&!s.starttask){bs_finished=true;bs_stage=4;bs_log("BOSS_SAVED_PARTY");puts("BOSS_SAVE_READY_EXPORT");break;}
++  if(bs_stage==3&&s.counter==114&&bs_field(&s)&&!s.starttask){bs_finished=true;bs_stage=4;bs_log("BOSS_SAVED_PARTY");puts("BOSS_SAVE_READY_EXPORT");break;}
+  }
+  end:setkeys(core,0);s=sample();guardlog(&s);snap();
+ }
