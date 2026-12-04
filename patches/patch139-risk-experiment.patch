@@ -1,0 +1,64 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7369,6 +7369,45 @@
+  * apply the modifier to state. Admit only a modeled low-roll threshold
+  * crossing that removes lethal pressure before it can execute. */
+ static bool32 SG133StableActiveType(enum BattlerId actor, enum Move move);
++/* Bounded last-resort experiment. Ordinary hit rolls only, not a claim
++ * about exact critical-hit or miss probabilities. Do not trade an available
++ * switch, status move, or timely alternative direct attack for a gamble. */
++static bool32 SG139RiskRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack, u32 hp, u32 koCount)
++{
++    enum BattlerId hitter = helper ^ 2;
++    if (koCount < 14 || koCount >= SG138_ROLL_COUNT || gBattleTurnCounter != 0
++        || SGTacticalTrait(helper, ABILITY_QUICK_DRAW) || SGTacticalTrait(helper, ABILITY_GALE_WINGS)
++        || SGTacticalTrait(helper, ABILITY_MANEUVERABILITY) || SGTacticalTrait(helper, ABILITY_REACTIVE)
++        || SGTacticalTrait(helper, ABILITY_STYGIAN) || SGTacticalTrait(helper, ABILITY_NINE_LIVES)
++        || SGTacticalTrait(helper, ABILITY_TIME_SPIRAL)) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
++    for (u32 i = 0; i < PARTY_SIZE; i++)
++        if (i != gBattlerPartyIndexes[helper] && i != gBattlerPartyIndexes[hitter]
++            && GetMonData(&gPlayerParty[i], MON_DATA_SPECIES) && !GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG)
++            && GetMonData(&gPlayerParty[i], MON_DATA_HP)) return FALSE;
++    enum Type own[3], ft[3]; GetBattlerTypes(hitter, FALSE, own); GetBattlerTypes(foe, FALSE, ft);
++    if (SGTacticalDamageRange(hitter, foe, attack, own, ft).high >= hp) return FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        if (SGTacticalMovePPAvailable(hitter, i) && gBattleMons[hitter].moves[i] != attack) return FALSE;
++        if (!SGTacticalMovePPAvailable(helper, i)) continue;
++        enum Move m = gBattleMons[helper].moves[i];
++        if (m == MOVE_HELPING_HAND) continue;
++        if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++            || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(helper, m)) return FALSE;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(foe, j)) continue;
++            enum Move fm = gBattleMons[foe].moves[j];
++            if (GetMovePriority(m) > GetMovePriority(fm)
++                || (GetMovePriority(m) == GetMovePriority(fm)
++                    && SGTacticalEffectiveSpeed(helper) >= SGTacticalEffectiveSpeed(foe))) return FALSE;
++        }
++    }
++    return TRUE;
++}
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -7423,8 +7462,13 @@
+     u32 boostedPower = uq4_12_multiply_by_int_half_down(UQ_4_12(1.5), power);
+     struct SGTacticalRange boosted = SGTacticalDamageRangePowerAttackRolls(hitter, foe, attack,
+         ownTypes, foeTypes, boostedPower, 0, rolls);
+-    if (SG138KOCount(rolls, hp) != SG138_ROLL_COUNT
+-        || !SGTacticalTimelyCoverage(hitter, foe, attack, boosted.low, FALSE)) return FALSE;
++    u32 count = SG138KOCount(rolls, hp);
++    if (count == SG138_ROLL_COUNT)
++    {
++        if (!SGTacticalTimelyCoverage(hitter, foe, attack, boosted.low, FALSE)) return FALSE;
++    }
++    else if (!SG139RiskRescue(helper, foe, attack, hp, count)
++        || !SGTacticalTimelyCoverage(hitter, foe, attack, boosted.high, FALSE)) return FALSE;
+     bool32 rescue = FALSE;
+     for (u32 v = 0; v < 4; v += 2)
+     {
