@@ -1,0 +1,68 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -20881,6 +20881,18 @@
+     }
+     return best;
+ }
++/* Native GetBattlerTrait applies Gas suppression to the primary slot,
++ * but unlocked species innate slots use a separate path. Only extend
++ * the blocked-partner preference when the absorbed move is certain even
++ * under Gas. Do not use the raw trait list as evidence in this state. */
++static bool32 SG136InnateBlockUnderGas(enum BattlerId foe, enum Move move)
++{
++    if (GetMoveType(move) != TYPE_WATER || gBattleMons[foe].volatiles.transformed) return FALSE;
++    for (u32 i = 1; i <= MAX_MON_INNATES; i++)
++        if (GetSpeciesInnate(gBattleMons[foe].species, i) == ABILITY_SMOULDERING
++            && IsInnateUnlockedByLevel(i, gBattleMons[foe].level)) return TRUE;
++    return FALSE;
++}
+ /* A partner with only an absorbed attack against the dangerous foe may
+  * still remove the weak foe. Keep a native-owned direct attack on the
+  * dangerous foe when that is our only way to make team-wide progress.
+@@ -20892,13 +20904,21 @@
+     if (SGDoubleLiveMask() != 15 || (weak != 1 && weak != 3)
+         || !SGDoubleScope(actor) || !SGDoubleScope(ally) || gSideStatuses[0] || gSideStatuses[1]
+         || gBattleWeather || gFieldStatuses || SGTacticalPendingDamage(actor) || SGTacticalPendingDamage(ally)) return;
++    bool32 gas = FALSE;
+     for (u32 i = 0; i < 4; i++)
++    {
++        if (SGTacticalTrait(i, ABILITY_NEUTRALIZING_GAS))
++        {
++            if (!gBattleMons[i].volatiles.neutralizingGas || gBattleMons[i].volatiles.gastroAcid) return;
++            gas = TRUE;
++        }
+         if (gBattleMons[i].status1 || gBattleMons[i].volatiles.substitute
+             || gBattleMons[i].volatiles.multipleTurns || gBattleMons[i].volatiles.rechargeTimer
+             || gBattleMons[i].volatiles.gastroAcid || gBattleMons[i].volatiles.overwrittenAbility
+             || gBattleMons[i].volatiles.confusionTurns || SGTacticalTrait(i, ABILITY_OMEGA)
+             || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE
+-            || SGTacticalTrait(i, ABILITY_NEUTRALIZING_GAS) || SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return;
++            || SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return;
++    }
+     enum Type wt[3], dt[3], at[3];
+     GetBattlerTypes(weak, FALSE, wt); GetBattlerTypes(danger, FALSE, dt); GetBattlerTypes(ally, FALSE, at);
+     bool32 dangerous = FALSE, weakKnown = FALSE;
+@@ -20941,10 +20961,13 @@
+         if (mon ? !GetMonData(mon, MON_DATA_PP1 + j) : !SGTacticalMovePPAvailable(ally, j)) continue;
+         if (!SG129Plain(m) || MoveIgnoresTargetAbility(m)
+             || !(mon ? SG133StableReserveType(mon, m) : SG133StableActiveType(ally, m))
+-            || !SG132AdditionalBlock(danger, m)) return;
++            || !SG132AdditionalBlock(danger, m)
++            || (gas && !SG136InnateBlockUnderGas(danger, m))) return;
+         if (!mon && (!SGTacticalReachable(ally, weak, m) || SGTacticalRedirectRisk(ally, weak, m)
+             || !SGTacticalSupportReady(ally, m))) return;
+         blocked = TRUE;
++        if (gas && !mon && (SGTacticalTrait(ally, ABILITY_ADAPTABILITY) || SGTacticalTrait(ally, ABILITY_TINTED_LENS)
++            || SGTacticalTrait(ally, ABILITY_NEUROFORCE) || SGTacticalTrait(ally, ABILITY_LIKE_A_DRAGON))) return;
+         u32 low = mon ? SG131ReserveHit(mon, at, weak, m) : SGTacticalDamageRange(ally, weak, m, at, wt).low;
+         if (low >= SGTacticalFocusHP(weak) && (mon || SGTacticalAccuracy(ally, weak, m) >= 100)) covers = TRUE;
+     }
+@@ -20958,6 +20981,8 @@
+         if ((mask & (1u << j)) || !info->currentPp[j] || !SG129Plain(m)
+             || !SG133StableActiveType(actor, m) || !SGTacticalReachable(actor, danger, m)
+             || SGTacticalAccuracy(actor, danger, m) < 100 || SGTacticalRedirectRisk(actor, danger, m)) continue;
++        if (gas && (SGTacticalTrait(actor, ABILITY_ADAPTABILITY) || SGTacticalTrait(actor, ABILITY_TINTED_LENS)
++            || SGTacticalTrait(actor, ABILITY_NEUROFORCE) || SGTacticalTrait(actor, ABILITY_LIKE_A_DRAGON))) continue;
+         u32 low = SGTacticalDamageRange(actor, danger, m, info->monTypes, dt).low;
+         if (low > best) { best = low; chosen = j; }
+     }
