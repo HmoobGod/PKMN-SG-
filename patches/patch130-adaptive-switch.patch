@@ -1,0 +1,128 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2361,8 +2361,31 @@
+             if (IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]]))
+                 return FALSE;
+         }
+-        else if (gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i])
+-            return FALSE;
++        else
++        {
++#if defined(SG129_LAB_SWITCH)
++            /* A successful native voluntary switch is recorded with MOVE_NONE
++             * and its chosen party slot, never as a fabricated move. Require
++             * the actual engine action, old slot and accepted destination. */
++            if (sSGDoubleNotice.move[i / 2] == MOVE_NONE)
++            {
++                u32 slot = sSGDoubleNotice.target[i / 2];
++                if (mixedFaint || (sSGDoubleNotice.planLiveMask[i / 2] & 5) != 5
++                    || !(sSGDoubleNotice.planLiveMask[i / 2] & 0xA)
++                    || sSGDoubleNotice.planLiveMask[i / 2] != sSGDoubleNotice.planLiveMask[(i ^ 2) / 2]
++                    || slot >= PARTY_SIZE || slot == sSGDoubleNotice.party[i]
++                    || gBattlerPartyIndexes[i] != slot
++                    || gChosenActionByBattler[i] != B_ACTION_SWITCH
++                    || gBattleStruct->battlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++                    || gBattleStruct->monToSwitchIntoId[i] != PARTY_SIZE
++                    || GetMonData(&gPlayerParty[slot], MON_DATA_SPECIES) != gBattleMons[i].species)
++                    return FALSE;
++                continue;
++            }
++#endif
++            if (gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i])
++                return FALSE;
++        }
+     }
+     return TRUE;
+ }
+@@ -20564,7 +20587,7 @@
+ }
+ 
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED && defined(SG129_LAB_SWITCH)
+-/* Experimental initial-turn immunity rescue. Native switch request remains authoritative. */
++/* Experimental clean-state immunity rescue. Native switch request remains authoritative. */
+ static bool32 SG129Plain(enum Move m)
+ {
+     return m > MOVE_NONE && m < MOVES_COUNT && GetMoveEffect(m) == EFFECT_HIT
+@@ -20572,17 +20595,20 @@
+ }
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+-    if (actor != 2 || gBattleTurnCounter || !SGDoubleScope(actor) || SGDoubleLiveMask() != 15
++    if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
++        || (SGDoubleLiveMask() & 5) != 5 || !(SGDoubleLiveMask() & 0xA)
++        || gChosenActionByBattler[actor ^ 2] == B_ACTION_SWITCH
+         || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather
+         || (gFieldStatuses & ~STATUS_FIELD_ELECTRIC_TERRAIN)
+         || !CanBattlerEscape(actor) || SGTacticalPendingDamage(actor)
+-        || gBattleMons[actor].status1 || gBattleMons[0].status1
++        || gBattleMons[actor].status1 || gBattleMons[actor ^ 2].status1
+         || gBattleMons[actor].volatiles.multipleTurns || gBattleMons[actor].volatiles.rechargeTimer
+         || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
+     enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
+     u32 lethal = 0;
+     for (enum BattlerId foe = 1; foe < 4; foe += 2)
+     {
++        if (!IsBattlerAlive(foe)) continue;
+         if (SGTacticalTrait(foe, ABILITY_SHADOW_TAG) || SGTacticalTrait(foe, ABILITY_ARENA_TRAP)
+             || SGTacticalTrait(foe, ABILITY_MAGNET_PULL) || gBattleMons[foe].status1
+             || GetActiveGimmick(foe) != GIMMICK_NONE) return PARTY_SIZE;
+@@ -20627,6 +20653,7 @@
+         u32 cost = 0; bool32 viable = TRUE;
+         for (enum BattlerId foe = 1; foe < 4; foe += 2)
+         {
++            if (!IsBattlerAlive(foe)) continue;
+             u32 peak = 0; enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
+             for (u32 j = 0; j < MAX_MON_MOVES; j++)
+                 if (SGTacticalEnemyMoveAvailable(foe, j))
+@@ -20684,7 +20711,16 @@
+     {
+         u32 slot = r->payload[0];
+         if (slot < PARTY_SIZE && slot != gBattleResources->bufferA[battler][2] && slot == SG129Reserve(battler))
+-        { SGDoubleManual(r); return slot; }
++        {
++#if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED
++            SGDoubleNoticeRecord(battler, r, MOVE_NONE, slot);
++            memset(r, 0, sizeof(*r));
++            r->phase = SG_RECEIPT_MANUAL;
++#else
++            SGDoubleManual(r);
++#endif
++            return slot;
++        }
+     }
+ #endif
+     return PARTY_SIZE;
+--- a/src/battle_controller_player.c
++++ b/src/battle_controller_player.c
+@@ -2415,15 +2415,6 @@
+ {
+     s32 i;
+ 
+-    // A human party menu invalidates trainer dialogue provenance. The
+-    // original selection handler and its return values remain authoritative.
+-#if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-    if (battler == 0 || battler == 2)
+-        SGReconstructionForgetDoubleNotice();
+-#endif
+-    if (SG_RECONSTRUCTION_TRAINER_SINGLE_ENABLED && battler == 0)
+-        SGReconstructionForgetTrainerNotice();
+-
+     for (i = 0; i < ARRAY_COUNT(gBattlePartyCurrentOrder); i++)
+         gBattlePartyCurrentOrder[i] = gBattleResources->bufferA[battler][4 + i];
+ 
+@@ -2438,6 +2429,15 @@
+         }
+     }
+ 
++    // A human party menu invalidates trainer dialogue provenance. The
++    // original selection handler and its return values remain authoritative.
++#if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
++    if (battler == 0 || battler == 2)
++        SGReconstructionForgetDoubleNotice();
++#endif
++    if (SG_RECONSTRUCTION_TRAINER_SINGLE_ENABLED && battler == 0)
++        SGReconstructionForgetTrainerNotice();
++
+     if (gBattleTypeFlags & BATTLE_TYPE_ARENA && gBattleResources->bufferA[battler][1] != PARTY_ACTION_CANT_SWITCH
+         && gBattleResources->bufferA[battler][1] != PARTY_ACTION_CHOOSE_FAINTED_MON
+         && gBattleResources->bufferA[battler][1] != PARTY_ACTION_SEND_MON_TO_BOX)
