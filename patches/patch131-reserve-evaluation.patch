@@ -1,0 +1,121 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -20593,13 +20593,46 @@
+     return m > MOVE_NONE && m < MOVES_COUNT && GetMoveEffect(m) == EFFECT_HIT
+         && GetMovePower(m) && GetMoveTarget(m) == TARGET_SELECTED && GetMoveStrikeCount(m) <= 1;
+ }
++/* Reserve projection is read-only and deliberately conservative.  A type
++ * resistance is not enough by itself: retain the full two-foe damage budget.
++ * No ability immunity credit is assumed for a reserve in this revision. */
++static u32 SG131ReserveHit(struct Pokemon *mon, const enum Type types[3], enum BattlerId foe, enum Move m)
++{
++    enum Type t = GetMoveType(m), ft[3]; GetBattlerTypes(foe, FALSE, ft);
++    uq4_12_t mod = SGTacticalTypeModifier(t, ft);
++    if (!mod || (SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) && t == TYPE_ELECTRIC)
++        || (SGTacticalSideTrait(foe, ABILITY_STORM_DRAIN) && t == TYPE_WATER)
++        || (t == TYPE_GROUND && (SGTacticalTrait(foe, ABILITY_LEVITATE) || SGTacticalTrait(foe, ABILITY_EARTH_EATER)))
++        || (t == TYPE_ELECTRIC && (SGTacticalTrait(foe, ABILITY_VOLT_ABSORB) || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)))
++        || (t == TYPE_FIRE && (SGTacticalTrait(foe, ABILITY_FLASH_FIRE) || SGTacticalTrait(foe, ABILITY_WELL_BAKED_BODY)))
++        || (t == TYPE_WATER && (SGTacticalTrait(foe, ABILITY_WATER_ABSORB) || SGTacticalTrait(foe, ABILITY_DRY_SKIN)))
++        || (t == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
++        || (mod <= UQ_4_12(1.0) && SGTacticalTrait(foe, ABILITY_WONDER_GUARD))
++        || SGTacticalTrait(foe, ABILITY_MULTISCALE) || SGTacticalTrait(foe, ABILITY_SHADOW_SHIELD)
++        || SGTacticalTrait(foe, ABILITY_FILTER) || SGTacticalTrait(foe, ABILITY_SOLID_ROCK)
++        || SGTacticalTrait(foe, ABILITY_PRISM_ARMOR) || SGTacticalTrait(foe, ABILITY_GUARDIAN)
++        || SGTacticalTrait(foe, ABILITY_UNAWARE) || SGTacticalTrait(foe, ABILITY_STURDY)
++        || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH) || SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND)
++        || (GetMoveAccuracy(m) && GetMoveAccuracy(m) < 100)) return 0;
++    bool32 physical = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL;
++    u32 atk = GetMonData(mon, physical ? MON_DATA_ATK : MON_DATA_SPATK);
++    u32 def = SGTacticalStat(foe, physical ? STAT_DEF : STAT_SPDEF);
++    u32 level = GetMonData(mon, MON_DATA_LEVEL);
++    if (!atk || !def || !level || level > 100) return 0;
++    u32 base = CalculateBaseDamage(GetMovePower(m), atk, level, def);
++    if (base > 65535) base = 65535;
++    /* Do not take credit for favorable offensive traits or terrain. */
++    return SGTacticalRoll(base, DMG_ROLL_PERCENT_LO,
++        SGTacticalType(types, t) ? UQ_4_12(1.5) : UQ_4_12(1.0), mod,
++        UQ_4_12(1.0), UQ_4_12(1.0));
++}
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+     if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
+         || (SGDoubleLiveMask() & 5) != 5 || !(SGDoubleLiveMask() & 0xA)
+         || gChosenActionByBattler[actor ^ 2] == B_ACTION_SWITCH
+         || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather
+-        || (gFieldStatuses & ~STATUS_FIELD_ELECTRIC_TERRAIN)
++        || (gFieldStatuses & ~(STATUS_FIELD_ELECTRIC_TERRAIN | STATUS_FIELD_GRASSY_TERRAIN | STATUS_FIELD_PSYCHIC_TERRAIN))
+         || !CanBattlerEscape(actor) || SGTacticalPendingDamage(actor)
+         || gBattleMons[actor].status1 || gBattleMons[actor ^ 2].status1
+         || gBattleMons[actor].volatiles.multipleTurns || gBattleMons[actor].volatiles.rechargeTimer
+@@ -20621,7 +20654,7 @@
+             if (!SG129Plain(m)) return PARTY_SIZE;
+             known = TRUE;
+             if (SGTacticalDamage(foe, actor, m, ft, own) < gBattleMons[actor].hp) continue;
+-            if (GetMoveType(m) != TYPE_ELECTRIC) return PARTY_SIZE;
++            
+             lethal |= 1u << foe;
+             for (enum BattlerId ally = 0; ally < 4; ally += 2)
+             {
+@@ -20639,18 +20672,17 @@
+         if (!known) return PARTY_SIZE;
+     }
+     if (!lethal) return PARTY_SIZE;
+-    u32 best = PARTY_SIZE, bestMargin = 0;
++    u32 best = PARTY_SIZE, bestMargin = 0, bestKO = 0;
+     for (u32 slot = 0; slot < PARTY_SIZE; slot++)
+     {
+         if (slot == gBattlerPartyIndexes[0] || slot == gBattlerPartyIndexes[2]) continue;
+         struct Pokemon *mon = &gPlayerParty[slot];
+         u32 species = GetMonData(mon, MON_DATA_SPECIES), hp = GetMonData(mon, MON_DATA_HP);
+         if (!species || species >= NUM_SPECIES || GetMonData(mon, MON_DATA_IS_EGG) || !hp
+-            || hp != GetMonData(mon, MON_DATA_MAX_HP) || GetMonData(mon, MON_DATA_STATUS)
++            || hp < GetMonData(mon, MON_DATA_MAX_HP) / 5 || GetMonData(mon, MON_DATA_STATUS)
+             || GetMonData(mon, MON_DATA_HELD_ITEM) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
+         enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
+-        if (SGTacticalTypeModifier(TYPE_ELECTRIC, types)) continue;
+-        u32 cost = 0; bool32 viable = TRUE;
++        u32 cost = 0, ko = 0; bool32 viable = TRUE;
+         for (enum BattlerId foe = 1; foe < 4; foe += 2)
+         {
+             if (!IsBattlerAlive(foe)) continue;
+@@ -20660,6 +20692,9 @@
+                 {
+                     enum Move m = gBattleMons[foe].moves[j]; enum Type t = GetMoveType(m);
+                     uq4_12_t mod = SGTacticalTypeModifier(t, types);
++                    enum Type ownTypes[3]; GetBattlerTypes(actor, FALSE, ownTypes);
++                    if (SGTacticalDamage(foe, actor, m, ft, ownTypes) >= gBattleMons[actor].hp
++                        && mod > UQ_4_12(0.5)) viable = FALSE;
+                     if (!mod) continue;
+                     bool32 physical = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL;
+                     u32 def = GetMonData(mon, physical ? MON_DATA_DEF : MON_DATA_SPDEF);
+@@ -20673,17 +20708,26 @@
+                 }
+             cost += peak;
+             if (!(lethal & (1u << foe))) continue;
+-            bool32 answer = FALSE;
++            bool32 answer = FALSE; u32 hit = 0;
+             for (u32 j = 0; j < MAX_MON_MOVES; j++)
+             {
+                 enum Move m = GetMonData(mon, MON_DATA_MOVE1 + j);
+                 if (GetMonData(mon, MON_DATA_PP1 + j) && SG129Plain(m)
+-                    && SGTacticalTypeModifier(GetMoveType(m), ft) >= UQ_4_12(2.0)) answer = TRUE;
++                    && SGTacticalTypeModifier(GetMoveType(m), ft) >= UQ_4_12(2.0))
++                {
++                    answer = TRUE;
++                    u32 estimate = SG131ReserveHit(mon, types, foe, m);
++                    if (estimate > hit) hit = estimate;
++                }
+             }
+             if (!answer) viable = FALSE;
++            if (hit >= gBattleMons[foe].hp) ko++;
+         }
+         if (!viable || cost >= hp / 2) continue;
+-        if (hp - cost > bestMargin) { best = slot; bestMargin = hp - cost; }
++        /* A modeled one-hit answer reduces exposure for the partner.
++         * It outranks excess reserve HP only after the strict survival gate. */
++        if (best == PARTY_SIZE || ko > bestKO || (ko == bestKO && hp - cost > bestMargin))
++        { best = slot; bestMargin = hp - cost; bestKO = ko; }
+     }
+     return best;
+ }
