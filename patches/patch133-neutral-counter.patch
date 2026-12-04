@@ -1,0 +1,85 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -20613,6 +20613,41 @@
+     return m > MOVE_NONE && m < MOVES_COUNT && GetMoveEffect(m) == EFFECT_HIT
+         && GetMovePower(m) && GetMoveTarget(m) == TARGET_SELECTED && GetMoveStrikeCount(m) <= 1;
+ }
++/* Withhold switch credit for base types that may be converted by native
++ * abilities. Raw traits intentionally include suppressed abilities. */
++static bool32 SG133StableActiveType(enum BattlerId actor, enum Move move)
++{
++    enum Type type = GetMoveType(move);
++    if (gBattleMons[actor].volatiles.electrified
++        || (type == TYPE_NORMAL && (gFieldStatuses & STATUS_FIELD_ION_DELUGE))
++        || (type != TYPE_NORMAL && SGTacticalTrait(actor, ABILITY_NORMALIZE))
++        || (type != TYPE_WATER && IsSoundMove(move) && SGTacticalTrait(actor, ABILITY_LIQUID_VOICE))) return FALSE;
++    if (type == TYPE_NORMAL)
++    {
++        if (GetAteAbilityType(gBattleMons[actor].ability) != TYPE_NONE
++            || GetAteAbilityType(gBattleMons[actor].volatiles.overwrittenAbility) != TYPE_NONE) return FALSE;
++        for (u32 i = 0; i < ARRAY_COUNT(gBattleMons[actor].innates); i++)
++            if (GetAteAbilityType(gBattleMons[actor].innates[i]) != TYPE_NONE) return FALSE;
++    }
++    return TRUE;
++}
++static bool32 SG133StableReserveType(struct Pokemon *mon, enum Move move)
++{
++    enum Type type = GetMoveType(move);
++    if ((type != TYPE_NORMAL && MonHasTrait(mon, ABILITY_NORMALIZE))
++        || (type != TYPE_WATER && IsSoundMove(move) && MonHasTrait(mon, ABILITY_LIQUID_VOICE))) return FALSE;
++    if (type == TYPE_NORMAL)
++    {
++        if ((gFieldStatuses & STATUS_FIELD_ION_DELUGE) || GetAteAbilityType(GetMonAbility(mon)) != TYPE_NONE) return FALSE;
++        u32 species = GetMonData(mon, MON_DATA_SPECIES);
++        for (u32 i = 1; i <= MAX_MON_INNATES; i++)
++        {
++            enum Ability ability = GetSpeciesInnate(species, i);
++            if (GetAteAbilityType(ability) != TYPE_NONE && MonHasTrait(mon, ability)) return FALSE;
++        }
++    }
++    return TRUE;
++}
+ static bool32 SG132ReserveImmune(struct Pokemon *mon, enum BattlerId foe, enum Move m)
+ {
+     if (MoveIgnoresTargetAbility(m) || SGTacticalTrait(foe, ABILITY_MOLD_BREAKER)
+@@ -20699,7 +20734,7 @@
+         {
+             if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
+             enum Move m = gBattleMons[foe].moves[i];
+-            if (!SG129Plain(m)) return PARTY_SIZE;
++            if (!SG129Plain(m) || !SG133StableActiveType(foe, m)) return PARTY_SIZE;
+             known = TRUE;
+             if (SGTacticalDamage(foe, actor, m, ft, own) < gBattleMons[actor].hp) continue;
+             
+@@ -20712,8 +20747,9 @@
+                     if (!SGTacticalMovePPAvailable(ally, j)) continue;
+                     enum Move am = gBattleMons[ally].moves[j];
+                     if (!SG129Plain(am)) return PARTY_SIZE;
+-                    if (!SGTacticalRecoveryEarly(ally, foe, am, m)
+-                        && SGTacticalDamage(ally, foe, am, at, ft) >= gBattleMons[foe].hp) return PARTY_SIZE;
++                    if (SG133StableActiveType(ally, am) && SGTacticalAccuracy(ally, foe, am) >= 100
++                        && !SGTacticalRecoveryEarly(ally, foe, am, m)
++                        && SGTacticalDamageRange(ally, foe, am, at, ft).low >= SGTacticalFocusHP(foe)) return PARTY_SIZE;
+                 }
+             }
+         }
+@@ -20761,12 +20797,15 @@
+             for (u32 j = 0; j < MAX_MON_MOVES; j++)
+             {
+                 enum Move m = GetMonData(mon, MON_DATA_MOVE1 + j);
+-                if (GetMonData(mon, MON_DATA_PP1 + j) && SG129Plain(m)
+-                    && SGTacticalTypeModifier(GetMoveType(m), ft) >= UQ_4_12(2.0))
++                if (GetMonData(mon, MON_DATA_PP1 + j) && SG129Plain(m) && SG133StableReserveType(mon, m))
+                 {
+-                    answer = TRUE;
++                    uq4_12_t mod = SGTacticalTypeModifier(GetMoveType(m), ft);
++                    /* Keep the old defensive escape fallback, but admit an
++                     * effective neutral attack with meaningful low-roll damage. */
++                    if (mod >= UQ_4_12(2.0)) answer = TRUE;
+                     u32 estimate = SG131ReserveHit(mon, types, foe, m);
+-                    if (estimate > hit) hit = estimate;
++                    if (mod >= UQ_4_12(1.0) && estimate >= (gBattleMons[foe].hp + 3) / 4) answer = TRUE;
++                    if (estimate > hit && (mod >= UQ_4_12(2.0) || estimate >= (gBattleMons[foe].hp + 3) / 4)) hit = estimate;
+                 }
+             }
+             if (!answer) viable = FALSE;
