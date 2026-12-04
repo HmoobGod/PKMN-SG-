@@ -1,0 +1,28 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7457,8 +7457,24 @@
+     else
+     {
+         enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
++        u32 supportAcc = SGTacticalAccuracy(helper, foe, support);
++        bool32 risk = para && supportAcc == 90 && !gBattleTurnCounter && direct == MOVE_NONE;
++        /* Experimental last-resort branch: retain the full clean-state,
++         * no-reserve and immunity gates. Never claim that 90% is certain. */
++        if (risk)
++        {
++            if (SGTacticalAccuracy(hitter, foe, attack) != 100) return FALSE;
++            enum Type ht[3]; GetBattlerTypes(helper, FALSE, ht);
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            {
++                if (SGTacticalMovePPAvailable(hitter, i) && gBattleMons[hitter].moves[i] != attack) return FALSE;
++                enum Move m = gBattleMons[helper].moves[i];
++                if (!SGTacticalMovePPAvailable(helper, i) || m == support) continue;
++                if (IsBattleMoveStatus(m) || SGTacticalPlainRange(helper, foe, m, ht).high >= SGTacticalFocusHP(foe)) return FALSE;
++            }
++        }
+         if (GetMoveTarget(support) != TARGET_SELECTED || !SGTacticalReachable(helper, foe, support)
+-            || SGTacticalAccuracy(helper, foe, support) != 100 || SGTacticalRedirectRisk(helper, foe, support)
++            || (supportAcc != 100 && !risk) || SGTacticalRedirectRisk(helper, foe, support)
+             || SGTacticalStatusBlocked(foe, support, ft) || !SGTacticalSlowSafe(helper, foe, para)) return FALSE;
+         if (para)
+         {
