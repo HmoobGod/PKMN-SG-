@@ -1,0 +1,179 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7369,6 +7369,142 @@
+  * apply the modifier to state. Admit only a modeled low-roll threshold
+  * crossing that removes lethal pressure before it can execute. */
+ static bool32 SG133StableActiveType(enum BattlerId actor, enum Move move);
++/* Bounded same-turn Tailwind / Speed-drop rescue. Use native dynamic
++ * order config and the existing read-only speed model, never write a
++ * hypothetical stage, side status, chosen move, or RNG state. */
++static bool32 SG140OrderUncertain(enum BattlerId b)
++{
++    return SGTacticalTrait(b, ABILITY_QUICK_DRAW) || SGTacticalTrait(b, ABILITY_STALL)
++        || SGTacticalTrait(b, ABILITY_IMMOVABLE) || SGTacticalTrait(b, ABILITY_MYCELIUM_MIGHT)
++        || SGTacticalTrait(b, ABILITY_PRANKSTER) || SGTacticalTrait(b, ABILITY_GALE_WINGS)
++        || SGTacticalTrait(b, ABILITY_TRIAGE) || SGTacticalTrait(b, ABILITY_MANEUVERABILITY)
++        || SGTacticalTrait(b, ABILITY_REACTIVE) || SGTacticalTrait(b, ABILITY_STYGIAN)
++        || SGTacticalTrait(b, ABILITY_NINE_LIVES) || SGTacticalTrait(b, ABILITY_TIME_SPIRAL)
++        || SGTacticalTrait(b, ABILITY_READY_STANCE) || SGTacticalTrait(b, ABILITY_FIRST_STRIKE)
++        || SGTacticalTrait(b, ABILITY_TOXIC_REFLEX) || SGTacticalTrait(b, ABILITY_EARTHEN_RUSH)
++        || SGTacticalTrait(b, ABILITY_STONE_SENTINEL) || SGTacticalTrait(b, ABILITY_SWARM_INSTINCT)
++        || SGTacticalTrait(b, ABILITY_PHANTOM_STEP) || SGTacticalTrait(b, ABILITY_QUICK_FORGE)
++        || SGTacticalTrait(b, ABILITY_FLAME_RUSH) || SGTacticalTrait(b, ABILITY_TIDAL_REFLEX)
++        || SGTacticalTrait(b, ABILITY_VERDANT_GALE) || SGTacticalTrait(b, ABILITY_STATIC_BURST)
++        || SGTacticalTrait(b, ABILITY_THINK_AHEAD) || SGTacticalTrait(b, ABILITY_FROST_SNAP)
++        || SGTacticalTrait(b, ABILITY_DRACONIC_REFLEX) || SGTacticalTrait(b, ABILITY_NIGHT_STALKER)
++        || SGTacticalTrait(b, ABILITY_FAIRY_BLINK) || SGTacticalTrait(b, ABILITY_ADRENALINE)
++        || gBattleMons[b].volatiles.unburdenActive || gBattleMons[b].volatiles.boosterEnergyActivated;
++}
++static bool32 SG140SpeedRescue(enum BattlerId helper, enum BattlerId foe, enum Move support, enum Move attack)
++{
++    enum BattlerId hitter = helper ^ 2;
++    bool32 wind = support == MOVE_TAILWIND, para = support == MOVE_THUNDER_WAVE;
++    bool32 hasSupport = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[helper].moves[i] == support && SGTacticalMovePPAvailable(helper, i)) hasSupport = TRUE;
++    if (!hasSupport) return FALSE;
++    if ((!wind && !para && support != MOVE_SCARY_FACE)
++        || GetConfig(B_RECALC_TURN_AFTER_ACTIONS) < GEN_8 || GetConfig(B_BADGE_BOOST) == GEN_3
++        || gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || SGDoubleLiveMask() != 15
++        || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather || gFieldStatuses
++        || attack <= MOVE_NONE || attack >= MOVES_COUNT || GetMoveEffect(attack) != EFFECT_HIT
++        || GetMoveStrikeCount(attack) > 1 || GetMovePriority(attack) != 0
++        || GetMovePriority(support) != 0 || !SG133StableActiveType(hitter, attack)
++        || !SG133StableActiveType(helper, support) || !SGTacticalComboAvailable(helper, support)
++        || !SGTacticalAllyHealSafe(helper, hitter) || SGTacticalRecoveryEarly(helper, hitter, support, attack)) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.multipleTurns
++            || gBattleMons[b].volatiles.rechargeTimer || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
++            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return FALSE;
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
++    }
++    for (u32 b = 0; b < 4; b += 2)
++        if (gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.throatChopTimer
++            || gBattleMons[b].volatiles.encoreTimer || SGTacticalTrait(b, ABILITY_GORILLA_TACTICS)) return FALSE;
++    if (gBattleMons[1].volatiles.imprison || gBattleMons[3].volatiles.imprison) return FALSE;
++    /* Do not override an available switch rescue on an uncommitted plan. */
++    for (u32 i = 0; i < PARTY_SIZE; i++)
++        if (i != gBattlerPartyIndexes[helper] && i != gBattlerPartyIndexes[hitter]
++            && GetMonData(&gPlayerParty[i], MON_DATA_SPECIES) && !GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG)
++            && GetMonData(&gPlayerParty[i], MON_DATA_HP)) return FALSE;
++    if (SGTacticalTrait(hitter, ABILITY_ADAPTABILITY) || SGTacticalTrait(hitter, ABILITY_TINTED_LENS)
++        || SGTacticalTrait(hitter, ABILITY_NEUROFORCE) || SGTacticalTrait(hitter, ABILITY_LIKE_A_DRAGON)) return FALSE;
++    bool32 available = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[hitter].moves[i] == attack && SGTacticalMovePPAvailable(hitter, i)) available = TRUE;
++    if (!available || !SGTacticalComboThreatKnown(1, FALSE) || !SGTacticalComboThreatKnown(3, FALSE)) return FALSE;
++    for (u32 f = 1; f < 4; f += 2)
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            enum Move m = gBattleMons[f].moves[j];
++            if (SGTacticalEnemyMoveAvailable(f, j) && (GetMoveEffect(m) != EFFECT_HIT
++                || GetMoveTarget(m) != TARGET_SELECTED || GetMovePriority(m) != 0
++                || !SG133StableActiveType(f, m) || SGTacticalRecoveryEarly(helper, f, support, m))) return FALSE;
++        }
++    if (wind)
++    {
++        if (GetMoveEffect(support) != EFFECT_TAILWIND || GetMoveTarget(support) != TARGET_USER
++            || !SGTacticalTailwindSafe(helper)) return FALSE;
++    }
++    else
++    {
++        enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
++        if (GetMoveTarget(support) != TARGET_SELECTED || !SGTacticalReachable(helper, foe, support)
++            || SGTacticalAccuracy(helper, foe, support) != 100 || SGTacticalRedirectRisk(helper, foe, support)
++            || SGTacticalStatusBlocked(foe, support, ft) || !SGTacticalSlowSafe(helper, foe, para)) return FALSE;
++        if (para)
++        {
++            if (GetMoveEffect(support) != EFFECT_NON_VOLATILE_STATUS || GetMoveNonVolatileStatus(support) != MOVE_EFFECT_PARALYSIS
++                || SGTacticalType(ft, TYPE_ELECTRIC) || SGTacticalType(ft, TYPE_GROUND)
++                || SGTacticalTrait(foe, ABILITY_LIMBER) || SGTacticalTrait(foe, ABILITY_QUICK_FEET)
++                || SGTacticalTrait(foe, ABILITY_COMATOSE) || SGTacticalTrait(foe, ABILITY_HAUNTED)
++                || SGTacticalTrait(foe, ABILITY_PURIFYING_SALT) || SGTacticalTrait(foe, ABILITY_SHIELDS_DOWN)
++                || SGTacticalTrait(foe, ABILITY_SYNCHRONIZE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)
++                || SGTacticalSideTrait(foe, ABILITY_LIGHTNING_ROD) || SGTacticalTrait(foe, ABILITY_VOLT_ABSORB)
++                || SGTacticalTrait(foe, ABILITY_MOTOR_DRIVE)) return FALSE;
++        }
++        else if (GetMoveEffect(support) != EFFECT_SPEED_DOWN_2 || gBattleMons[foe].statStages[STAT_SPEED] == 0
++            || SGTacticalTrait(foe, ABILITY_CLEAR_BODY) || SGTacticalTrait(foe, ABILITY_WHITE_SMOKE)
++            || SGTacticalTrait(foe, ABILITY_FULL_METAL_BODY) || SGTacticalTrait(foe, ABILITY_MIRROR_ARMOR)
++            || SGTacticalTrait(foe, ABILITY_CONTRARY) || SGTacticalTrait(foe, ABILITY_DEFIANT)
++            || SGTacticalTrait(foe, ABILITY_COMPETITIVE) || SGTacticalSideTrait(foe, ABILITY_FLOWER_VEIL)) return FALSE;
++    }
++    u32 before = SGTacticalEffectiveSpeed(hitter), enemy = SGTacticalEffectiveSpeed(foe);
++    u32 after = wind ? SGTacticalEffectiveSpeedWithWind(hitter, gBattleMons[hitter].statStages[STAT_SPEED], TRUE) : before;
++    u32 reduced = wind ? enemy : SGTacticalLoweredSpeed(foe, para);
++    if (!before || !enemy || !reduced || before >= enemy || after <= reduced) return FALSE;
++    struct SGTacticalPlan p = {attack, foe};
++    if (SGTacticalPartnerHit(helper, foe, &p) < SGTacticalFocusHP(foe)
++        || SGTacticalTrait(foe, ABILITY_STURDY) || SGTacticalTrait(foe, ABILITY_DISGUISE)
++        || SGTacticalTrait(foe, ABILITY_ICE_FACE)) return FALSE;
++    /* Opportunity cost: prefer a credible direct knockout by the helper,
++     * and leave other live status/healing/denial options to the existing planner. */
++    enum Type ownTypes[3]; GetBattlerTypes(helper, FALSE, ownTypes);
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++    {
++        if (!SGTacticalMovePPAvailable(helper, i)) continue;
++        enum Move m = gBattleMons[helper].moves[i];
++        if (m == support) continue;
++        if (IsBattleMoveStatus(m)) return FALSE;
++        if (!SG133StableActiveType(helper, m)) return FALSE;
++        u32 low = SGTacticalPlainRange(helper, foe, m, ownTypes).low;
++        if (SGTacticalTimelyCoverage(helper, foe, m, low, FALSE)) return FALSE;
++    }
++    /* Compare the whole-team pressure with and without the timely KO. */
++    bool32 rescue = FALSE;
++    for (u32 v = 0; v < 4; v += 2)
++    {
++        enum Type types[3]; GetBattlerTypes(v, FALSE, types);
++        u32 pressure = SGTacticalPressure(v, types), own = gBattleMons[v].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, v);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        if (!t.known || pressure >= 65535 || pressure < hit || pressure - hit >= own) return FALSE;
++        if (hit && pressure >= own) rescue = TRUE;
++    }
++    return rescue;
++}
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -8159,6 +8295,33 @@
+                 if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
+                     && SG137HelpingRescue(battler ^ 2, f, info->moves[i]))
+                 { bestSlot = i; bestTarget = f; goto sg137_selected; }
++    /* Speed control follows the same real-receipt ownership boundary as
++     * Helping Hand. Tailwind is self-targeted; enemy drops target the threat. */
++    const enum Move speedMoves[] = {MOVE_TAILWIND, MOVE_SCARY_FACE, MOVE_THUNDER_WAVE};
++    for (u32 f = 1; f < 4; f += 2)
++        for (u32 k = 0; k < ARRAY_COUNT(speedMoves); k++)
++        {
++            enum Move support = speedMoves[k];
++            u8 supportTarget = support == MOVE_TAILWIND ? battler : f;
++            if (prior && prior->move == support && prior->target == (support == MOVE_TAILWIND ? (battler ^ 2) : f))
++                for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                    if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
++                        && SG140SpeedRescue(battler ^ 2, f, support, info->moves[i]))
++                    { bestSlot = i; bestTarget = f; goto sg137_selected; }
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            {
++                if ((r->unusableMask & (1u << i)) || !info->currentPp[i]) continue;
++                if (info->moves[i] == support && (forecast || (prior && prior->target == f)))
++                    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                    {
++                        enum Move attack = gBattleMons[battler ^ 2].moves[j];
++                        if ((!prior || prior->move == attack) && SG140SpeedRescue(battler, f, support, attack))
++                        { bestSlot = i; bestTarget = supportTarget; goto sg137_selected; }
++                    }
++                if (forecast && SG140SpeedRescue(battler ^ 2, f, support, info->moves[i]))
++                    { bestSlot = i; bestTarget = f; goto sg137_selected; }
++            }
++        }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
