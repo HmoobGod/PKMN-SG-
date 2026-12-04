@@ -1,0 +1,221 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3603,9 +3603,9 @@
+         if (hp && rolls[i] >= hp) count++;
+     return count;
+ }
+-static struct SGTacticalRange SGTacticalDamageRangePowerAttackRolls(enum BattlerId battler, enum BattlerId foe, enum Move move,
++static struct SGTacticalRange SG143DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
+-                            u32 *rolls)
++                            u32 *rolls, bool32 critical, bool32 proposedScreen)
+ {
+     if (rolls)
+         for (u32 i = 0; i < SG138_ROLL_COUNT; i++) rolls[i] = 0;
+@@ -3667,6 +3667,17 @@
+         def = (useDefense != !!(gFieldStatuses & STATUS_FIELD_WONDER_ROOM) ? gBattleMons[foe].defense : gBattleMons[foe].spDefense)
+             * gStatStageRatios[stage][0] / gStatStageRatios[stage][1];
+     }
++    /* Native critical hits ignore negative offensive and positive defensive
++     * stages. The new caller is restricted to ordinary direct HIT effects. */
++    if (critical)
++    {
++        if (effect != EFFECT_HIT || attackOverride || (gFieldStatuses & STATUS_FIELD_WONDER_ROOM))
++            return (struct SGTacticalRange){0};
++        if (gBattleMons[battler].statStages[physical ? STAT_ATK : STAT_SPATK] < DEFAULT_STAT_STAGE)
++            atk = physical ? gBattleMons[battler].attack : gBattleMons[battler].spAttack;
++        if (gBattleMons[foe].statStages[physical ? STAT_DEF : STAT_SPDEF] > DEFAULT_STAT_STAGE)
++            def = physical ? gBattleMons[foe].defense : gBattleMons[foe].spDefense;
++    }
+     u32 level = gBattleMons[battler].level;
+     if (!atk || !def || !level || level > 100 || !power || power > 255)
+         return (struct SGTacticalRange){0};
+@@ -3711,6 +3722,9 @@
+         && (type == TYPE_FIRE || move == MOVE_SCALD))
+         base = SGTacticalScaleThreat(base, move == MOVE_SCALD ? 6 : 11,
+             move == MOVE_SCALD ? 5 : 10, 65535);
++    /* Native critical multiplier is before the random roll. */
++    if (critical)
++        base = uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER) >= GEN_6 ? UQ_4_12(1.5) : UQ_4_12(2.0), base);
+     /* Saturate extreme model values before fixed-point products. */
+     if (base > 65535) base = 65535;
+     uq4_12_t stab = SGTacticalType(ownTypes, type)
+@@ -3722,7 +3736,7 @@
+              && !SGTacticalTrait(battler, ABILITY_GUTS))
+             || (!physical && (gBattleMons[battler].status1 & STATUS1_FROSTBITE))))
+         ailment = UQ_4_12(0.5);
+-    if (gSideStatuses[GetBattlerSide(foe)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))
++    if (!critical && (proposedScreen || (gSideStatuses[GetBattlerSide(foe)] & (SIDE_STATUS_AURORA_VEIL | (physical ? SIDE_STATUS_REFLECT : SIDE_STATUS_LIGHTSCREEN)))))
+         screen = (gBattleTypeFlags & BATTLE_TYPE_DOUBLE) ? UQ_4_12(0.667) : UQ_4_12(0.5);
+     if (SGTacticalTrait(battler, ABILITY_INFILTRATOR) || SGTacticalTrait(battler, ABILITY_VOIDTOUCH)
+         || (SGTacticalTrait(battler, ABILITY_TIDAL_DEITY) && gBattleMons[battler].hp == gBattleMons[battler].maxHP))
+@@ -3735,6 +3749,8 @@
+                 && GetMoveAdditionalEffectById(move, i)->preAttackEffect)
+                 screen = UQ_4_12(1.0);
+     screen = SGTacticalOther(battler, foe, modifier, screen);
++    if (critical && SGTacticalTrait(battler, ABILITY_SNIPER))
++        screen = uq4_12_multiply_half_down(screen, UQ_4_12(1.5));
+     /* Native Guardian reduces direct damaging hits by 15%. Raw trait
+      * detection may see a suppressed ability: discount only player damage
+      * estimates, never the incoming survival budget. */
+@@ -3749,6 +3765,13 @@
+     };
+ }
+ 
++static struct SGTacticalRange SGTacticalDamageRangePowerAttackRolls(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
++                            u32 *rolls)
++{
++    return SG143DamageRollsMode(battler, foe, move, ownTypes, foeTypes, power, attackOverride, rolls, FALSE, FALSE);
++}
++
+ static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
+ {
+@@ -7532,6 +7555,99 @@
+ {
+     return SG141SpeedRescueMode(helper, foe, support, attack, MOVE_NONE);
+ }
++/* Scope is inherited from SG142ScreenKO: no items, weather, field,
++ * suppression, transform or volatile action interruptions. Only unlocked
++ * species innates are credited, rather than calling mutable native trait
++ * and accuracy query paths. Bypass abilities invalidate this scope. */
++static bool32 SG143Trait(enum BattlerId b, enum Ability a)
++{
++    if (gBattleMons[b].ability == a) return TRUE;
++    for (u32 i = 1; i <= MAX_MON_INNATES; i++)
++        if (GetSpeciesInnate(gBattleMons[b].species, i) == a
++            && IsInnateUnlockedByLevel(i, gBattleMons[b].level)) return TRUE;
++    return FALSE;
++}
++static u32 SG143Accuracy(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    u32 acc = GetMoveAccuracy(move);
++    if (!acc || SG143Trait(actor, ABILITY_NO_GUARD) || SG143Trait(foe, ABILITY_NO_GUARD)
++        || gBattleMons[actor].volatiles.battlerWithSureHit == foe + 1
++        || gBattleMons[foe].volatiles.glaiveRush || gBattleMons[foe].volatiles.telekinesis
++        || (MoveAlwaysHitsOnSameType(move) && IS_BATTLER_OF_TYPE(actor, GetMoveType(move)))) return 100;
++    int a = gBattleMons[actor].statStages[STAT_ACC], e = gBattleMons[foe].statStages[STAT_EVASION];
++    if (a < 0 || a > MAX_STAT_STAGE || e < 0 || e > MAX_STAT_STAGE) return 0;
++    if (SG143Trait(actor, ABILITY_UNAWARE) || SG143Trait(actor, ABILITY_KEEN_EYE)
++        || SG143Trait(actor, ABILITY_MINDS_EYE) || MoveIgnoresDefenseEvasionStages(move)
++        || (GetConfig(B_ILLUMINATE_EFFECT) >= GEN_9 && SG143Trait(actor, ABILITY_ILLUMINATE))) e = DEFAULT_STAT_STAGE;
++    if (SG143Trait(foe, ABILITY_UNAWARE)) a = DEFAULT_STAT_STAGE;
++    int stage = (gBattleMons[foe].volatiles.foresight || gBattleMons[foe].volatiles.miracleEye)
++        ? a : a + DEFAULT_STAT_STAGE - e;
++    if (stage < MIN_STAT_STAGE) stage = MIN_STAT_STAGE;
++    if (stage > MAX_STAT_STAGE) stage = MAX_STAT_STAGE;
++    if (IsBattleMoveStatus(move))
++    {
++        if (SG143Trait(foe, ABILITY_WONDER_SKIN) && acc > 50) acc = 50;
++        if (SG143Trait(foe, ABILITY_INDOMITABLE)) acc /= 2;
++    }
++    acc = acc * gAccuracyStageRatios[stage].dividend / gAccuracyStageRatios[stage].divisor;
++    if (SG143Trait(actor, ABILITY_COMPOUND_EYES)) acc = acc * 130 / 100;
++    if (SG143Trait(actor, ABILITY_KEEN_EYE) && a >= DEFAULT_STAT_STAGE) acc = acc * 130 / 100;
++    if (SG143Trait(actor, ABILITY_VICTORY_STAR)) acc = acc * 110 / 100;
++    if (SG143Trait(actor, ABILITY_HUSTLE) && IsBattleMovePhysical(move)) acc = acc * 80 / 100;
++    if (IsBattlerAlive(actor ^ 2) && SG143Trait(actor ^ 2, ABILITY_VICTORY_STAR)) acc = acc * 110 / 100;
++    if (MoveHasIncreasedAccByTenOnSameType(move) && !IS_BATTLER_OF_TYPE(actor, GetMoveType(move))) acc = acc * 110 / 100;
++    if (gBattleStruct->battlerState[actor].usedMicleBerry) acc = acc * (SG143Trait(actor, ABILITY_RIPEN) ? 140 : 120) / 100;
++    return min(acc, 100);
++}
++static inline u32 GetCriticalHitOdds(u32 critChance);
++struct SG143Odds { u32 numerator, denominator; };
++static struct SG143Odds SG143CritOdds(enum BattlerId actor, enum BattlerId foe, enum Move move)
++{
++    if (gSideStatuses[GetBattlerSide(foe)] & SIDE_STATUS_LUCKY_CHANT
++        || SG143Trait(foe, ABILITY_BATTLE_ARMOR) || SG143Trait(foe, ABILITY_SHELL_ARMOR))
++        return (struct SG143Odds){0, 1};
++    if (MoveAlwaysCrits(move) || gBattleMons[actor].volatiles.laserFocus
++        || (SG143Trait(actor, ABILITY_MERCILESS) && (gBattleMons[foe].status1 & STATUS1_PSN_ANY)))
++        return (struct SG143Odds){1, 1};
++    u32 stage = (gBattleMons[actor].volatiles.focusEnergy ? 2 : 0)
++        + (gBattleMons[actor].volatiles.dragonCheer ? 1 : 0) + GetMoveCriticalHitStage(move)
++        + gBattleMons[actor].volatiles.bonusCritStages + SG143Trait(actor, ABILITY_SUPER_LUCK);
++    if (SG143Trait(actor, ABILITY_TRUESHOT_AURA)
++        || (IsBattlerAlive(actor ^ 2) && SG143Trait(actor ^ 2, ABILITY_TRUESHOT_AURA))) stage += 2;
++    u32 odds = GetCriticalHitOdds(min(stage, 4));
++    return GetConfig(B_CRIT_CHANCE) == GEN_2 ? (struct SG143Odds){odds, 256} : (struct SG143Odds){1, odds};
++}
++/* Probability of a modeled KO by the remaining attacker, conditional on
++ * that attack being selected. No live RNG reads, no native damage state
++ * writes. Compare each enemy option, rather than assume a move frequency. */
++static u32 SG143ScreenKOWeight(enum BattlerId actor, enum BattlerId victim, enum Move move, u32 hp,
++                              bool32 screen, struct SG143Odds odds, u32 accuracy)
++{
++    enum Type a[3], v[3]; GetBattlerTypes(actor, FALSE, a); GetBattlerTypes(victim, FALSE, v);
++    u32 normal[SG138_ROLL_COUNT], critical[SG138_ROLL_COUNT];
++    u32 power = SGTacticalMovePower(actor, victim, move);
++    SG143DamageRollsMode(actor, victim, move, a, v, power, 0, normal, FALSE, screen);
++    SG143DamageRollsMode(actor, victim, move, a, v, power, 0, critical, TRUE, FALSE);
++    return accuracy * (SG138KOCount(normal, hp) * (odds.denominator - odds.numerator)
++        + SG138KOCount(critical, hp) * odds.numerator);
++}
++static bool32 SG143ScreenReducesRisk(enum BattlerId actor, enum BattlerId victim, bool32 physical, u32 hp)
++{
++    bool32 improves = FALSE;
++    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(actor, j)) continue;
++        enum Move m = gBattleMons[actor].moves[j];
++        struct SG143Odds odds = SG143CritOdds(actor, victim, m);
++        u32 accuracy = SG143Accuracy(actor, victim, m);
++        u32 before = SG143ScreenKOWeight(actor, victim, m, hp, FALSE, odds, accuracy);
++        u32 after = SG143ScreenKOWeight(actor, victim, m, hp, physical == IsBattleMovePhysical(m), odds, accuracy);
++        if (after > before) return FALSE;
++        if (before && after == 100 * SG138_ROLL_COUNT * odds.denominator) return FALSE;
++        if (after < before) improves = TRUE;
++    }
++    return improves;
++}
+ /* Joint barrier + timely KO: neither action alone provides the modeled
+  * ordinary-hit survival crossover. Do not credit critical-hit protection.
+  * Keep all unremoved foe pressure and all attack self-costs. */
+@@ -7540,6 +7656,7 @@
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     bool32 physical = screen == MOVE_REFLECT;
+     if ((!physical && screen != MOVE_LIGHT_SCREEN) || gBattleTurnCounter != 0
++        || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || SGDoubleLiveMask() != 15
+         || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe)
+         || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather || gFieldStatuses
+@@ -7555,7 +7672,9 @@
+             || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
+             || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.multipleTurns
+             || gBattleMons[b].volatiles.rechargeTimer || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
+-            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return FALSE;
++            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b, ABILITY_MOLD_BREAKER) || SGTacticalTrait(b, ABILITY_TERAVOLT)
++            || SGTacticalTrait(b, ABILITY_TURBOBLAZE)) return FALSE;
+         for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
+     }
+     for (u32 b = 0; b < 4; b += 2)
+@@ -7578,13 +7697,15 @@
+             if (!SGTacticalEnemyMoveAvailable(f, j)) continue;
+             enum Move m = gBattleMons[f].moves[j]; known = TRUE;
+             if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+-                || !SG133StableActiveType(f, m) || SGTacticalRecoveryEarly(setter, f, screen, m)) return FALSE;
++                || !SG133StableActiveType(f, m) || MoveIgnoresTargetAbility(m)
++                || GetMoveStrikeCount(m) > 1 || SGTacticalRecoveryEarly(setter, f, screen, m)) return FALSE;
+         }
+         if (!known) return FALSE;
+     }
+     struct SGTacticalPlan p = {attack, foe};
+     u32 low = SGTacticalPartnerHit(setter, foe, &p);
+-    if (!SGTacticalTimelyCoverage(hitter, foe, attack, low, FALSE)) return FALSE;
++    if (!SGTacticalTimelyCoverage(hitter, foe, attack, low, FALSE)
++        || SG143Accuracy(hitter, foe, attack) != 100) return FALSE;
+     enum Type st[3]; GetBattlerTypes(setter, FALSE, st);
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+@@ -7625,7 +7746,8 @@
+         u32 reducedRemoved = physical ? max(t.special, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.physical) + 1)
+                                       : max(t.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.special) + 1);
+         if (fixed + reduced + cost >= hp) return FALSE;
+-        if (fixed + remaining + cost >= hp && fixed + reduced + reducedRemoved >= hp) rescue = TRUE;
++        if (fixed + remaining + cost >= hp && fixed + reduced + reducedRemoved >= hp
++            && SG143ScreenReducesRisk(other, v, physical, hp - fixed - cost)) rescue = TRUE;
+     }
+     return rescue;
+ }
