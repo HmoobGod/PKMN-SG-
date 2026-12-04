@@ -1,0 +1,18 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8150,6 +8150,15 @@
+                     { bestSlot = i; bestTarget = battler ^ 2; goto sg137_selected; }
+                 }
+         }
++    /* First hitter: only forecast a legal ally Helping Hand under the
++     * existing clean-state rescue gate. The second helper must still see
++     * the matching actual hitter receipt and independently revalidate. */
++    if (forecast && SGTacticalComboAvailable(battler ^ 2, MOVE_HELPING_HAND))
++        for (u32 f = 1; f < 4; f += 2)
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
++                    && SG137HelpingRescue(battler ^ 2, f, info->moves[i]))
++                { bestSlot = i; bestTarget = f; goto sg137_selected; }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
