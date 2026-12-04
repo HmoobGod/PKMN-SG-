@@ -1,0 +1,74 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3593,9 +3593,22 @@
+ }
+ #endif
+ 
+-static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
+-                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
++/* Enumerate the existing scoped model, not live RNG. The distribution is
++ * conditional on the modeled ordinary hit and its supported modifiers. */
++#define SG138_ROLL_COUNT (DMG_ROLL_PERCENT_HI - DMG_ROLL_PERCENT_LO + 1)
++static u32 SG138KOCount(const u32 rolls[SG138_ROLL_COUNT], u32 hp)
++{
++    u32 count = 0;
++    for (u32 i = 0; i < SG138_ROLL_COUNT; i++)
++        if (hp && rolls[i] >= hp) count++;
++    return count;
++}
++static struct SGTacticalRange SGTacticalDamageRangePowerAttackRolls(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
++                            u32 *rolls)
+ {
++    if (rolls)
++        for (u32 i = 0; i < SG138_ROLL_COUNT; i++) rolls[i] = 0;
+     enum Type type = GetMoveType(move);
+     if (type <= TYPE_NONE || type >= TYPE_STELLAR || type == TYPE_MYSTERY)
+         return (struct SGTacticalRange){0};
+@@ -3727,12 +3740,21 @@
+      * estimates, never the incoming survival budget. */
+     if (IsOnPlayerSide(battler) && SGTacticalTrait(foe, ABILITY_GUARDIAN))
+         screen = uq4_12_multiply_half_down(screen, UQ_4_12(0.85));
++    if (rolls)
++        for (u32 i = 0; i < SG138_ROLL_COUNT; i++)
++            rolls[i] = SGTacticalRoll(base, DMG_ROLL_PERCENT_LO + i, stab, modifier, ailment, screen);
+     return (struct SGTacticalRange){
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_LO, stab, modifier, ailment, screen),
+         SGTacticalRoll(base, DMG_ROLL_PERCENT_HI, stab, modifier, ailment, screen)
+     };
+ }
+ 
++static struct SGTacticalRange SGTacticalDamageRangePowerAttack(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride)
++{
++    return SGTacticalDamageRangePowerAttackRolls(battler, foe, move, ownTypes, foeTypes, power, attackOverride, NULL);
++}
++
+ static struct SGTacticalRange SGTacticalDamageRangePower(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power)
+ {
+@@ -7389,10 +7411,20 @@
+         }
+     struct SGTacticalPlan p = {attack, foe};
+     u32 low = SGTacticalPartnerHit(helper, foe, &p), hp = SGTacticalFocusHP(foe);
+-    /* Small rounding allowance: a modeled boost must clear the threshold,
+-     * not merely equal the HP estimate by an optimistic fixed-point round. */
+-    if (!low || low >= hp || low * 3 / 2 <= 2
+-        || !SGTacticalTimelyCoverage(hitter, foe, attack, low * 3 / 2 - 2, FALSE)) return FALSE;
++    /* Native Helping Hand modifies base power, not final damage. Keep all
++     * existing eligibility checks and require 16/16 modeled hit rolls. No
++     * claim of exact native damage outside the scoped arithmetic model. */
++    if (!low || low >= hp || gProtectStructs[hitter].helpingHand) return FALSE;
++    enum Type ownTypes[3], foeTypes[3];
++    GetBattlerTypes(hitter, FALSE, ownTypes); GetBattlerTypes(foe, FALSE, foeTypes);
++    u32 power = SGTacticalMovePower(hitter, foe, attack);
++    if (!power || power > 170) return FALSE;
++    u32 rolls[SG138_ROLL_COUNT];
++    u32 boostedPower = uq4_12_multiply_by_int_half_down(UQ_4_12(1.5), power);
++    struct SGTacticalRange boosted = SGTacticalDamageRangePowerAttackRolls(hitter, foe, attack,
++        ownTypes, foeTypes, boostedPower, 0, rolls);
++    if (SG138KOCount(rolls, hp) != SG138_ROLL_COUNT
++        || !SGTacticalTimelyCoverage(hitter, foe, attack, boosted.low, FALSE)) return FALSE;
+     bool32 rescue = FALSE;
+     for (u32 v = 0; v < 4; v += 2)
+     {
