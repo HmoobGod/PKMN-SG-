@@ -1,0 +1,75 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3484,6 +3484,19 @@
+     return result > cap ? cap : result;
+ }
+ 
++#if defined(SG129_LAB_SWITCH)
++/* Only remove the conservative terrain bonus for clearly airborne Flying
++ * attackers. Do not use engine trait queries tied to the current attacker. */
++static bool32 SG135MayReceiveTerrain(enum BattlerId actor, enum Type type)
++{
++    if (!IS_BATTLER_OF_TYPE(actor, TYPE_FLYING) || (gFieldStatuses & STATUS_FIELD_GRAVITY)
++        || gBattleMons[actor].volatiles.root || gBattleMons[actor].volatiles.smackDown
++        || SGTacticalHeld(actor, HOLD_EFFECT_IRON_BALL)) return TRUE;
++    if (type == TYPE_ELECTRIC && SGTacticalTrait(actor, ABILITY_ELECTROLEVITATE)) return TRUE;
++    if (type == TYPE_PSYCHIC && SGTacticalTrait(actor, ABILITY_MIND_FLOAT)) return TRUE;
++    return FALSE;
++}
++#endif
+ static u32 SGTacticalEnemyPower(enum BattlerId actor, enum Move move, enum Type type, u32 power)
+ {
+     if (IsOnPlayerSide(actor)) return power;
+@@ -3513,9 +3526,13 @@
+     /* Conservative terrain upper bound: the native engine checks grounding
+      * and active traits, but the read-only model must not query AI caches.
+      * Assume the positive boost when the matching terrain is active. */
+-    if ((type == TYPE_ELECTRIC && (gFieldStatuses & STATUS_FIELD_ELECTRIC_TERRAIN))
++    if (
++#if defined(SG129_LAB_SWITCH)
++        SG135MayReceiveTerrain(actor, type) &&
++#endif
++        ((type == TYPE_ELECTRIC && (gFieldStatuses & STATUS_FIELD_ELECTRIC_TERRAIN))
+         || (type == TYPE_GRASS && (gFieldStatuses & STATUS_FIELD_GRASSY_TERRAIN))
+-        || (type == TYPE_PSYCHIC && (gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN)))
++        || (type == TYPE_PSYCHIC && (gFieldStatuses & STATUS_FIELD_PSYCHIC_TERRAIN))))
+         power = SGTacticalScaleThreat(power, B_TERRAIN_TYPE_BOOST >= GEN_8 ? 13 : 15, 10, 1024);
+     if (type == TYPE_ELECTRIC && gBattleMons[actor].volatiles.chargeTimer)
+         power = SGTacticalScaleThreat(power, 2, 1, 1024);
+@@ -20716,6 +20733,28 @@
+         SGTacticalType(types, t) ? UQ_4_12(1.5) : UQ_4_12(1.0), mod,
+         UQ_4_12(1.0), UQ_4_12(1.0));
+ }
++/* Native Stealth Rock/Steelsurge formula and conservative Spikes budget.
++ * No ability immunity credit, items already excluded by the reserve gate.
++ * Reject speed/status hazards rather than pretending damage is their cost. */
++static bool32 SG135EntryCost(struct Pokemon *mon, const enum Type types[3], u32 *cost)
++{
++    u32 maxHp = GetMonData(mon, MON_DATA_MAX_HP);
++    bool32 flying = SGTacticalType(types, TYPE_FLYING);
++    *cost = 0;
++    if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STICKY_WEB)
++        || IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_TOXIC_SPIKES)) return FALSE;
++    if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_SPIKES))
++    {
++        u32 layers = gSideTimers[B_SIDE_PLAYER].spikesAmount;
++        if (layers < 1 || layers > 3) return FALSE;
++        if (!flying) *cost += max(1, maxHp / ((5 - layers) * 2));
++    }
++    if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STEALTH_ROCK))
++        *cost += GetStealthHazardDamageByTypesAndHP(TYPE_SIDE_HAZARD_POINTED_STONES, types[0], types[1], maxHp);
++    if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STEELSURGE))
++        *cost += GetStealthHazardDamageByTypesAndHP(TYPE_SIDE_HAZARD_SHARP_STEEL, types[0], types[1], maxHp);
++    return TRUE;
++}
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+     if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
+@@ -20774,6 +20813,7 @@
+             || GetMonData(mon, MON_DATA_HELD_ITEM) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
+         enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
+         u32 cost = 0, ko = 0, effective = 0; bool32 viable = TRUE;
++        if (!SG135EntryCost(mon, types, &cost) || cost >= hp) continue;
+         for (enum BattlerId foe = 1; foe < 4; foe += 2)
+         {
+             if (!IsBattlerAlive(foe)) continue;
