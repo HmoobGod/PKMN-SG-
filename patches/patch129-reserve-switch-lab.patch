@@ -1,0 +1,203 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -1,3 +1,4 @@
++#include "constants/party_menu.h"
+ #include "global.h"
+ #include "achievements.h"
+ #include "battle.h"
+@@ -2005,7 +2006,8 @@
+     SG_RECEIPT_FIGHT,
+     SG_RECEIPT_MASK,
+     SG_RECEIPT_REQUEST,
+-    SG_RECEIPT_MANUAL
++    SG_RECEIPT_MANUAL,
++    SG_RECEIPT_SWITCH
+ };
+ 
+ static EWRAM_DATA struct
+@@ -2254,6 +2256,15 @@
+     struct SGDoubleReceipt *r = SGDoubleReceiptFor(battler);
+     if (r != NULL)
+     {
++#if defined(SG129_LAB_SWITCH)
++        /* The engine resets ordinary move receipts on accepting a non-move
++         * action. Retain only the current player-owned switch transaction. */
++        if (r->phase == SG_RECEIPT_SWITCH && SGDoubleSameContext(battler, r)
++            && gChosenActionByBattler[battler] == B_ACTION_SWITCH
++            && gBattleResources->bufferA[battler][0] == CONTROLLER_CHOOSEACTION
++            && gBattleResources->bufferB[battler][1] == B_ACTION_SWITCH)
++            return;
++#endif
+         if (r->phase != SG_RECEIPT_MANUAL)
+             memset(r, 0, sizeof(*r));
+         return;
+@@ -20551,3 +20562,130 @@
+          && B_FLAG_VICTORY_CATCH_GUARANTEED != 0
+          && FlagGet(B_FLAG_VICTORY_CATCH_GUARANTEED));
+ }
++
++#if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED && defined(SG129_LAB_SWITCH)
++/* Experimental initial-turn immunity rescue. Native switch request remains authoritative. */
++static bool32 SG129Plain(enum Move m)
++{
++    return m > MOVE_NONE && m < MOVES_COUNT && GetMoveEffect(m) == EFFECT_HIT
++        && GetMovePower(m) && GetMoveTarget(m) == TARGET_SELECTED && GetMoveStrikeCount(m) <= 1;
++}
++static u32 SG129Reserve(enum BattlerId actor)
++{
++    if (actor != 2 || gBattleTurnCounter || !SGDoubleScope(actor) || SGDoubleLiveMask() != 15
++        || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather
++        || (gFieldStatuses & ~STATUS_FIELD_ELECTRIC_TERRAIN)
++        || !CanBattlerEscape(actor) || SGTacticalPendingDamage(actor)
++        || gBattleMons[actor].status1 || gBattleMons[0].status1
++        || gBattleMons[actor].volatiles.multipleTurns || gBattleMons[actor].volatiles.rechargeTimer
++        || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
++    enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
++    u32 lethal = 0;
++    for (enum BattlerId foe = 1; foe < 4; foe += 2)
++    {
++        if (SGTacticalTrait(foe, ABILITY_SHADOW_TAG) || SGTacticalTrait(foe, ABILITY_ARENA_TRAP)
++            || SGTacticalTrait(foe, ABILITY_MAGNET_PULL) || gBattleMons[foe].status1
++            || GetActiveGimmick(foe) != GIMMICK_NONE) return PARTY_SIZE;
++        enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
++        bool32 known = FALSE;
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(foe, i)) continue;
++            enum Move m = gBattleMons[foe].moves[i];
++            if (!SG129Plain(m)) return PARTY_SIZE;
++            known = TRUE;
++            if (SGTacticalDamage(foe, actor, m, ft, own) < gBattleMons[actor].hp) continue;
++            if (GetMoveType(m) != TYPE_ELECTRIC) return PARTY_SIZE;
++            lethal |= 1u << foe;
++            for (enum BattlerId ally = 0; ally < 4; ally += 2)
++            {
++                enum Type at[3]; GetBattlerTypes(ally, FALSE, at);
++                for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                {
++                    if (!SGTacticalMovePPAvailable(ally, j)) continue;
++                    enum Move am = gBattleMons[ally].moves[j];
++                    if (!SG129Plain(am)) return PARTY_SIZE;
++                    if (!SGTacticalRecoveryEarly(ally, foe, am, m)
++                        && SGTacticalDamage(ally, foe, am, at, ft) >= gBattleMons[foe].hp) return PARTY_SIZE;
++                }
++            }
++        }
++        if (!known) return PARTY_SIZE;
++    }
++    if (!lethal) return PARTY_SIZE;
++    u32 best = PARTY_SIZE, bestMargin = 0;
++    for (u32 slot = 0; slot < PARTY_SIZE; slot++)
++    {
++        if (slot == gBattlerPartyIndexes[0] || slot == gBattlerPartyIndexes[2]) continue;
++        struct Pokemon *mon = &gPlayerParty[slot];
++        u32 species = GetMonData(mon, MON_DATA_SPECIES), hp = GetMonData(mon, MON_DATA_HP);
++        if (!species || species >= NUM_SPECIES || GetMonData(mon, MON_DATA_IS_EGG) || !hp
++            || hp != GetMonData(mon, MON_DATA_MAX_HP) || GetMonData(mon, MON_DATA_STATUS)
++            || GetMonData(mon, MON_DATA_HELD_ITEM) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
++        enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
++        if (SGTacticalTypeModifier(TYPE_ELECTRIC, types)) continue;
++        u32 cost = 0; bool32 viable = TRUE;
++        for (enum BattlerId foe = 1; foe < 4; foe += 2)
++        {
++            u32 peak = 0; enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
++            for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                if (SGTacticalEnemyMoveAvailable(foe, j))
++                {
++                    enum Move m = gBattleMons[foe].moves[j]; enum Type t = GetMoveType(m);
++                    uq4_12_t mod = SGTacticalTypeModifier(t, types);
++                    if (!mod) continue;
++                    bool32 physical = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL;
++                    u32 def = GetMonData(mon, physical ? MON_DATA_DEF : MON_DATA_SPDEF);
++                    if (!def) { viable = FALSE; continue; }
++                    u32 atk = SGTacticalEnemyAttack(foe, physical, SGTacticalStat(foe, physical ? STAT_ATK : STAT_SPATK));
++                    u32 power = SGTacticalEnemyPower(foe, m, t, GetMovePower(m));
++                    u32 d = ((2 * gBattleMons[foe].level / 5 + 2) * power * atk / def) / 50 + 2;
++                    /* Pessimistic screening cushion, not exact damage. */
++                    d = uq4_12_multiply_by_int_half_down(mod, d * 4);
++                    if (d > peak) peak = d;
++                }
++            cost += peak;
++            if (!(lethal & (1u << foe))) continue;
++            bool32 answer = FALSE;
++            for (u32 j = 0; j < MAX_MON_MOVES; j++)
++            {
++                enum Move m = GetMonData(mon, MON_DATA_MOVE1 + j);
++                if (GetMonData(mon, MON_DATA_PP1 + j) && SG129Plain(m)
++                    && SGTacticalTypeModifier(GetMoveType(m), ft) >= UQ_4_12(2.0)) answer = TRUE;
++            }
++            if (!answer) viable = FALSE;
++        }
++        if (!viable || cost >= hp / 2) continue;
++        if (hp - cost > bestMargin) { best = slot; bestMargin = hp - cost; }
++    }
++    return best;
++}
++#endif
++bool32 SG129TrySwitchAction(enum BattlerId battler)
++{
++#if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED && defined(SG129_LAB_SWITCH)
++    struct SGDoubleReceipt *r = SGDoubleReceiptFor(battler);
++    if (r && r->phase == SG_RECEIPT_FIGHT && SGDoubleSameContext(battler, r))
++    {
++        u32 slot = SG129Reserve(battler);
++        if (slot < PARTY_SIZE) { r->phase = SG_RECEIPT_SWITCH; r->payload[0] = slot; return TRUE; }
++    }
++#endif
++    return FALSE;
++}
++u32 SG129ChooseReserve(enum BattlerId battler)
++{
++#if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED && defined(SG129_LAB_SWITCH)
++    struct SGDoubleReceipt *r = SGDoubleReceiptFor(battler);
++    if (r && r->phase == SG_RECEIPT_SWITCH && SGDoubleSameContext(battler, r)
++        && gChosenActionByBattler[battler] == B_ACTION_SWITCH
++        && gBattleResources->bufferA[battler][0] == CONTROLLER_CHOOSEPOKEMON
++        && gBattleResources->bufferA[battler][1] == PARTY_ACTION_CHOOSE_MON)
++    {
++        u32 slot = r->payload[0];
++        if (slot < PARTY_SIZE && slot != gBattleResources->bufferA[battler][2] && slot == SG129Reserve(battler))
++        { SGDoubleManual(r); return slot; }
++    }
++#endif
++    return PARTY_SIZE;
++}
+--- a/src/battle_controller_player.c
++++ b/src/battle_controller_player.c
+@@ -2192,6 +2192,9 @@
+     }
+ }
+ 
++extern bool32 SG129TrySwitchAction(enum BattlerId battler);
++extern u32 SG129ChooseReserve(enum BattlerId battler);
++
+ static void PlayerHandleChooseAction(enum BattlerId battler)
+ {
+     s32 i;
+@@ -2211,7 +2214,7 @@
+         TryHideLastUsedBall();
+         gBattle_BG0_X = 0;
+         gBattle_BG0_Y = 0;
+-        BtlController_EmitTwoReturnValues(battler, B_COMM_TO_ENGINE, B_ACTION_USE_MOVE, 0);
++        BtlController_EmitTwoReturnValues(battler, B_COMM_TO_ENGINE, SG129TrySwitchAction(battler) ? B_ACTION_SWITCH : B_ACTION_USE_MOVE, 0);
+         BtlController_Complete(battler);
+         return;
+     }
+@@ -2424,6 +2427,17 @@
+     for (i = 0; i < ARRAY_COUNT(gBattlePartyCurrentOrder); i++)
+         gBattlePartyCurrentOrder[i] = gBattleResources->bufferA[battler][4 + i];
+ 
++    if (!JOY_HELD(B_BUTTON))
++    {
++        u32 slot = SG129ChooseReserve(battler);
++        if (slot < PARTY_SIZE)
++        {
++            BtlController_EmitChosenMonReturnValue(battler, B_COMM_TO_ENGINE, slot, gBattlePartyCurrentOrder);
++            BtlController_Complete(battler);
++            return;
++        }
++    }
++
+     if (gBattleTypeFlags & BATTLE_TYPE_ARENA && gBattleResources->bufferA[battler][1] != PARTY_ACTION_CANT_SWITCH
+         && gBattleResources->bufferA[battler][1] != PARTY_ACTION_CHOOSE_FAINTED_MON
+         && gBattleResources->bufferA[battler][1] != PARTY_ACTION_SEND_MON_TO_BOX)
