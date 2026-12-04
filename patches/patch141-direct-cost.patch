@@ -1,0 +1,102 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3835,6 +3835,12 @@
+      * Orb and recoil are not multiplied by the strike count. */
+     if (GetMoveEffect(move) == EFFECT_HIT && GetMoveStrikeCount(move) == 2) cost *= 2;
+     if (SGTacticalActiveHeld(actor, HOLD_EFFECT_LIFE_ORB)) cost += hp / 10 ? hp / 10 : 1;
++#if defined(SG129_LAB_SWITCH)
++    /* Native MoveEndLastStand charges max(1, maxHP / 10) once after
++     * successful damaging moves. Raw trait is a conservative forecast. */
++    if (!IsBattleMoveStatus(move) && GetMoveEffect(move) != EFFECT_PAIN_SPLIT
++        && SGTacticalTrait(actor, ABILITY_LAST_STAND)) cost += max(1, hp / 10);
++#endif
+     if (GetMoveEffect(move) == EFFECT_RECOIL && !SGTacticalTrait(actor, ABILITY_ROCK_HEAD))
+     {
+         if (damage > gBattleMons[foe].hp) damage = gBattleMons[foe].hp;
+@@ -7391,7 +7397,7 @@
+         || SGTacticalTrait(b, ABILITY_FAIRY_BLINK) || SGTacticalTrait(b, ABILITY_ADRENALINE)
+         || gBattleMons[b].volatiles.unburdenActive || gBattleMons[b].volatiles.boosterEnergyActivated;
+ }
+-static bool32 SG140SpeedRescue(enum BattlerId helper, enum BattlerId foe, enum Move support, enum Move attack)
++static bool32 SG141SpeedRescueMode(enum BattlerId helper, enum BattlerId foe, enum Move support, enum Move attack, enum Move direct)
+ {
+     enum BattlerId hitter = helper ^ 2;
+     bool32 wind = support == MOVE_TAILWIND, para = support == MOVE_THUNDER_WAVE;
+@@ -7490,7 +7496,21 @@
+         if (IsBattleMoveStatus(m)) return FALSE;
+         if (!SG133StableActiveType(helper, m)) return FALSE;
+         u32 low = SGTacticalPlainRange(helper, foe, m, ownTypes).low;
+-        if (SGTacticalTimelyCoverage(helper, foe, m, low, FALSE)) return FALSE;
++        if (SGTacticalTimelyCoverage(helper, foe, m, low, FALSE) && direct == MOVE_NONE) return FALSE;
++    }
++    if (direct != MOVE_NONE)
++    {
++        /* Only replace a valid speed rescue with two independently credible
++         * direct KOs, not just any attack that appears stronger. */
++        if (!SGTacticalComboAvailable(helper, direct) || !SG133StableActiveType(helper, direct)
++            || !SGTacticalTimelyCoverage(helper, foe, direct, SGTacticalPlainRange(helper, foe, direct, ownTypes).low, FALSE)) return FALSE;
++        enum BattlerId other = foe ^ 2;
++        enum Type ht[3]; GetBattlerTypes(hitter, FALSE, ht);
++        u32 low = SGTacticalPlainRange(hitter, other, attack, ht).low;
++        if (!SGTacticalTimelyCoverage(hitter, other, attack, low, FALSE)) return FALSE;
++        u32 dc = SGTacticalAttackCost(helper, foe, direct, gBattleMons[foe].hp);
++        u32 ac = SGTacticalAttackCost(hitter, other, attack, gBattleMons[other].hp);
++        if (dc >= gBattleMons[helper].hp || ac >= gBattleMons[hitter].hp) return FALSE;
+     }
+     /* Compare the whole-team pressure with and without the timely KO. */
+     bool32 rescue = FALSE;
+@@ -7500,11 +7520,18 @@
+         u32 pressure = SGTacticalPressure(v, types), own = gBattleMons[v].hp;
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, v);
+         u32 hit = t.physical > t.special ? t.physical : t.special;
+-        if (!t.known || pressure >= 65535 || pressure < hit || pressure - hit >= own) return FALSE;
++        u32 cost = v == hitter ? SGTacticalAttackCost(v, direct != MOVE_NONE ? foe ^ 2 : foe, attack,
++            gBattleMons[direct != MOVE_NONE ? foe ^ 2 : foe].hp)
++            : direct != MOVE_NONE ? SGTacticalAttackCost(v, foe, direct, gBattleMons[foe].hp) : 0;
++        if (!t.known || pressure >= 65535 || pressure < hit || cost >= own || pressure - hit >= own - cost) return FALSE;
+         if (hit && pressure >= own) rescue = TRUE;
+     }
+     return rescue;
+ }
++static bool32 SG140SpeedRescue(enum BattlerId helper, enum BattlerId foe, enum Move support, enum Move attack)
++{
++    return SG141SpeedRescueMode(helper, foe, support, attack, MOVE_NONE);
++}
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -7568,7 +7595,8 @@
+         u32 pressure = SGTacticalPressure(v, types), own = gBattleMons[v].hp;
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe, v);
+         u32 hit = t.physical > t.special ? t.physical : t.special;
+-        if (!t.known || pressure >= 65535 || pressure < hit || pressure - hit >= own) return FALSE;
++        u32 cost = v == hitter ? SGTacticalAttackCost(v, foe, attack, gBattleMons[foe].hp) : 0;
++        if (!t.known || pressure >= 65535 || pressure < hit || cost >= own || pressure - hit >= own - cost) return FALSE;
+         if (hit && pressure >= own) rescue = TRUE;
+     }
+     return rescue;
+@@ -8298,6 +8326,24 @@
+     /* Speed control follows the same real-receipt ownership boundary as
+      * Helping Hand. Tailwind is self-targeted; enemy drops target the threat. */
+     const enum Move speedMoves[] = {MOVE_TAILWIND, MOVE_SCARY_FACE, MOVE_THUNDER_WAVE};
++    /* If a speed rescue has a better direct two-KO alternative, coordinate
++     * the distinct targets before falling through to the ordinary planner.
++     * The second actor must revalidate the exact real first receipt. */
++    if (forecast || prior)
++        for (u32 h = 0; h < 4; h += 2)
++            for (u32 f = 1; f < 4; f += 2)
++                for (u32 k = 0; k < ARRAY_COUNT(speedMoves); k++)
++                    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                        {
++                            enum Move direct = gBattleMons[h].moves[i], attack = gBattleMons[h ^ 2].moves[j];
++                            u8 mine = battler == h ? i : j, otherTarget = battler == h ? f ^ 2 : f;
++                            if ((r->unusableMask & (1u << mine)) || !info->currentPp[mine]
++                                || (prior && (prior->target != otherTarget || prior->move != (battler == h ? attack : direct)))) continue;
++                            if (direct <= MOVE_NONE || direct >= MOVES_COUNT || IsBattleMoveStatus(direct)) continue;
++                            if (SG141SpeedRescueMode(h, f, speedMoves[k], attack, direct))
++                            { bestSlot = mine; bestTarget = battler == h ? f : f ^ 2; goto sg137_selected; }
++                        }
+     for (u32 f = 1; f < 4; f += 2)
+         for (u32 k = 0; k < ARRAY_COUNT(speedMoves); k++)
+         {
