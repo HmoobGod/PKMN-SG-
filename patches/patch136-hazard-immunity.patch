@@ -1,0 +1,44 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -20733,21 +20733,34 @@
+         SGTacticalType(types, t) ? UQ_4_12(1.5) : UQ_4_12(1.0), mod,
+         UQ_4_12(1.0), UQ_4_12(1.0));
+ }
+-/* Native Stealth Rock/Steelsurge formula and conservative Spikes budget.
+- * No ability immunity credit, items already excluded by the reserve gate.
+- * Reject speed/status hazards rather than pretending damage is their cost. */
++/* Reserve grounding: native species typing and unlocked Levitate, without
++ * consulting or mutating live AI caches. Never credit an ability under a
++ * possible suppression or gravity state. Items remain excluded by caller. */
++static bool32 SG136AirborneReserve(struct Pokemon *mon, const enum Type types[3])
++{
++    if (gFieldStatuses & STATUS_FIELD_GRAVITY) return FALSE;
++    if (SGTacticalType(types, TYPE_FLYING)) return TRUE;
++    if (!MonHasTrait(mon, ABILITY_LEVITATE) || MonHasTrait(mon, ABILITY_OMEGA)) return FALSE;
++    for (u32 i = 0; i < gBattlersCount; i++)
++        if (IsBattlerAlive(i) && (SGTacticalTrait(i, ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(i, ABILITY_OMEGA))) return FALSE;
++    return TRUE;
++}
++/* Native hazard formulas. Admit only immunity to speed/status hazards;
++ * do not pretend a speed drop or poison is solely immediate HP damage. */
+ static bool32 SG135EntryCost(struct Pokemon *mon, const enum Type types[3], u32 *cost)
+ {
+     u32 maxHp = GetMonData(mon, MON_DATA_MAX_HP);
+-    bool32 flying = SGTacticalType(types, TYPE_FLYING);
++    bool32 airborne = SG136AirborneReserve(mon, types);
+     *cost = 0;
+-    if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STICKY_WEB)
+-        || IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_TOXIC_SPIKES)) return FALSE;
++    if (!airborne && IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STICKY_WEB)) return FALSE;
++    if (!airborne && IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_TOXIC_SPIKES)
++        && !SGTacticalType(types, TYPE_POISON) && !SGTacticalType(types, TYPE_STEEL)) return FALSE;
+     if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_SPIKES))
+     {
+         u32 layers = gSideTimers[B_SIDE_PLAYER].spikesAmount;
+         if (layers < 1 || layers > 3) return FALSE;
+-        if (!flying) *cost += max(1, maxHp / ((5 - layers) * 2));
++        if (!airborne) *cost += max(1, maxHp / ((5 - layers) * 2));
+     }
+     if (IsHazardOnSide(B_SIDE_PLAYER, HAZARDS_STEALTH_ROCK))
+         *cost += GetStealthHazardDamageByTypesAndHP(TYPE_SIDE_HAZARD_POINTED_STONES, types[0], types[1], maxHp);
