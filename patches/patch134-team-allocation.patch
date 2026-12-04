@@ -1,0 +1,113 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7971,6 +7971,10 @@
+     return FALSE;
+ }
+ 
++#if defined(SG129_LAB_SWITCH)
++static void SG134AllocateBlockedPartner(enum BattlerId actor, const struct ChooseMoveStruct *info,
++                                        u8 mask, u8 *slot, u8 *target);
++#endif
+ bool32 SGReconstructionConsumeDoubleMoveRequest(enum BattlerId battler, u8 *slot, u8 *target)
+ {
+     struct SGDoubleReceipt *r = SGDoubleReceiptFor(battler);
+@@ -8006,6 +8010,9 @@
+     bool32 selected = forecast ? SGTacticalJointSelect(battler, info, r->unusableMask, &bestSlot, &bestTarget)
+         : SGTacticalSelectDouble(battler, info, r->unusableMask, prior, &bestSlot, &bestTarget);
+     if (!selected) goto fallback;
++#if defined(SG129_LAB_SWITCH)
++    if (forecast) SG134AllocateBlockedPartner(battler, info, r->unusableMask, &bestSlot, &bestTarget);
++#endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+     SGDoubleNoticeRecord(battler, r, info->moves[bestSlot], bestTarget);
+     // Consume only selection provenance, not the distinct dialogue witness.
+@@ -20821,6 +20828,89 @@
+     }
+     return best;
+ }
++/* A partner with only an absorbed attack against the dangerous foe may
++ * still remove the weak foe. Keep a native-owned direct attack on the
++ * dangerous foe when that is our only way to make team-wide progress.
++ * A forecast switch is not an action receipt and never authorizes one. */
++static void SG134AllocateBlockedPartner(enum BattlerId actor, const struct ChooseMoveStruct *info,
++                                        u8 mask, u8 *slot, u8 *target)
++{
++    enum BattlerId ally = actor ^ 2, weak = *target, danger = weak ^ 2;
++    if (SGDoubleLiveMask() != 15 || (weak != 1 && weak != 3)
++        || !SGDoubleScope(actor) || !SGDoubleScope(ally) || gSideStatuses[0] || gSideStatuses[1]
++        || gBattleWeather || gFieldStatuses || SGTacticalPendingDamage(actor) || SGTacticalPendingDamage(ally)) return;
++    for (u32 i = 0; i < 4; i++)
++        if (gBattleMons[i].status1 || gBattleMons[i].volatiles.substitute
++            || gBattleMons[i].volatiles.multipleTurns || gBattleMons[i].volatiles.rechargeTimer
++            || gBattleMons[i].volatiles.gastroAcid || gBattleMons[i].volatiles.overwrittenAbility
++            || gBattleMons[i].volatiles.confusionTurns || SGTacticalTrait(i, ABILITY_OMEGA)
++            || gBattleMons[i].volatiles.semiInvulnerable != STATE_NONE
++            || SGTacticalTrait(i, ABILITY_NEUTRALIZING_GAS) || SGTacticalTrait(i, ABILITY_TIME_SPIRAL)) return;
++    enum Type wt[3], dt[3], at[3];
++    GetBattlerTypes(weak, FALSE, wt); GetBattlerTypes(danger, FALSE, dt); GetBattlerTypes(ally, FALSE, at);
++    bool32 dangerous = FALSE, weakKnown = FALSE;
++    for (u32 f = 1; f < 4; f += 2)
++    {
++        enum Type ft[3]; GetBattlerTypes(f, FALSE, ft);
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f, j)) continue;
++            enum Move m = gBattleMons[f].moves[j];
++            if (!SG129Plain(m) || !SG133StableActiveType(f, m)) return;
++            u32 hit = SGTacticalDamage(f, actor, m, ft, info->monTypes);
++            if (f == weak)
++            {
++                weakKnown = TRUE;
++                if (hit > gBattleMons[actor].hp / 12
++                    || SGTacticalDamage(f, ally, m, ft, at) > gBattleMons[ally].hp / 12) return;
++            }
++            else if (hit >= (gBattleMons[actor].hp + 3) / 4) dangerous = TRUE;
++        }
++    }
++    if (!weakKnown || !dangerous) return;
++    /* On the switch turn, use only the existing bounded reserve forecast;
++     * the partner cannot attack until next turn. No switch is issued here. */
++    u32 reserve = SG129Reserve(ally);
++    struct Pokemon *mon = reserve < PARTY_SIZE ? &gPlayerParty[reserve] : NULL;
++    if (mon)
++    {
++        u32 species = GetMonData(mon, MON_DATA_SPECIES);
++        at[0] = GetSpeciesType(species, 0); at[1] = GetSpeciesType(species, 1); at[2] = TYPE_MYSTERY;
++    }
++    if (mon ? (MonHasTrait(mon, ABILITY_OMEGA) || MonHasTrait(mon, ABILITY_MOLD_BREAKER)
++               || MonHasTrait(mon, ABILITY_TERAVOLT) || MonHasTrait(mon, ABILITY_TURBOBLAZE))
++            : (SGTacticalTrait(ally, ABILITY_MOLD_BREAKER) || SGTacticalTrait(ally, ABILITY_TERAVOLT)
++               || SGTacticalTrait(ally, ABILITY_TURBOBLAZE))) return;
++    bool32 blocked = FALSE, covers = FALSE;
++    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++    {
++        enum Move m = mon ? GetMonData(mon, MON_DATA_MOVE1 + j) : gBattleMons[ally].moves[j];
++        if (mon ? !GetMonData(mon, MON_DATA_PP1 + j) : !SGTacticalMovePPAvailable(ally, j)) continue;
++        if (!SG129Plain(m) || MoveIgnoresTargetAbility(m)
++            || !(mon ? SG133StableReserveType(mon, m) : SG133StableActiveType(ally, m))
++            || !SG132AdditionalBlock(danger, m)) return;
++        if (!mon && (!SGTacticalReachable(ally, weak, m) || SGTacticalRedirectRisk(ally, weak, m)
++            || !SGTacticalSupportReady(ally, m))) return;
++        blocked = TRUE;
++        u32 low = mon ? SG131ReserveHit(mon, at, weak, m) : SGTacticalDamageRange(ally, weak, m, at, wt).low;
++        if (low >= SGTacticalFocusHP(weak) && (mon || SGTacticalAccuracy(ally, weak, m) >= 100)) covers = TRUE;
++    }
++    if (!blocked || !covers || gBattleMons[weak].volatiles.substitute
++        || SGTacticalTrait(weak, ABILITY_STURDY) || SGTacticalHeld(weak, HOLD_EFFECT_FOCUS_SASH)
++        || SGTacticalHeld(weak, HOLD_EFFECT_FOCUS_BAND)) return;
++    u32 best = 0; u8 chosen = MAX_MON_MOVES;
++    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++    {
++        enum Move m = info->moves[j];
++        if ((mask & (1u << j)) || !info->currentPp[j] || !SG129Plain(m)
++            || !SG133StableActiveType(actor, m) || !SGTacticalReachable(actor, danger, m)
++            || SGTacticalAccuracy(actor, danger, m) < 100 || SGTacticalRedirectRisk(actor, danger, m)) continue;
++        u32 low = SGTacticalDamageRange(actor, danger, m, info->monTypes, dt).low;
++        if (low > best) { best = low; chosen = j; }
++    }
++    if (chosen < MAX_MON_MOVES && best >= (gBattleMons[danger].hp + 7) / 8)
++    { *slot = chosen; *target = danger; }
++}
+ #endif
+ bool32 SG129TrySwitchAction(enum BattlerId battler)
+ {
