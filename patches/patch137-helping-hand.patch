@@ -1,0 +1,106 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7341,6 +7341,72 @@
+         && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
+ }
+ 
++#if defined(SG129_LAB_SWITCH)
++/* Read-only Helping Hand cooperation: the engine applies a 1.5 damage
++ * modifier if the ally has not yet acted. Never fabricate an action or
++ * apply the modifier to state. Admit only a modeled low-roll threshold
++ * crossing that removes lethal pressure before it can execute. */
++static bool32 SG133StableActiveType(enum BattlerId actor, enum Move move);
++static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
++{
++    enum BattlerId hitter = helper ^ 2;
++    if (gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe)
++        || SGDoubleLiveMask() != 15 || gSideStatuses[0] || gSideStatuses[1]
++        || gBattleWeather || gFieldStatuses || attack <= MOVE_NONE || attack >= MOVES_COUNT
++        || GetMoveEffect(attack) != EFFECT_HIT || GetMoveStrikeCount(attack) > 1
++        || !SG133StableActiveType(hitter, attack) || !SGTacticalAllyHealSafe(helper, hitter)
++        || GetBattlerMoveTargetType(helper, MOVE_HELPING_HAND) != TARGET_ALLY
++        || !SGTacticalComboAvailable(helper, MOVE_HELPING_HAND)
++        || SGTacticalRecoveryEarly(helper, hitter, MOVE_HELPING_HAND, attack)) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
++            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return FALSE;
++    }
++    if (SGTacticalTrait(hitter, ABILITY_ADAPTABILITY) || SGTacticalTrait(hitter, ABILITY_TINTED_LENS)
++        || SGTacticalTrait(hitter, ABILITY_NEUROFORCE) || SGTacticalTrait(hitter, ABILITY_LIKE_A_DRAGON)) return FALSE;
++    for (u32 b = 0; b < 4; b += 2)
++        if (gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.throatChopTimer
++            || gBattleMons[b].volatiles.encoreTimer || SGTacticalTrait(b, ABILITY_GORILLA_TACTICS)
++            || SGTacticalHeld(b, HOLD_EFFECT_CHOICE_BAND) || SGTacticalHeld(b, HOLD_EFFECT_CHOICE_SCARF)
++            || SGTacticalHeld(b, HOLD_EFFECT_CHOICE_SPECS) || SGTacticalHeld(b, HOLD_EFFECT_ASSAULT_VEST)) return FALSE;
++    if (gBattleMons[1].volatiles.imprison || gBattleMons[3].volatiles.imprison) return FALSE;
++    bool32 available = FALSE;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[hitter].moves[i] == attack && SGTacticalMovePPAvailable(hitter, i)) available = TRUE;
++    if (!available || !SGTacticalComboThreatKnown(1, FALSE) || !SGTacticalComboThreatKnown(3, FALSE)) return FALSE;
++    for (u32 f = 1; f < 4; f += 2)
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            enum Move m = gBattleMons[f].moves[j];
++            if (SGTacticalEnemyMoveAvailable(f, j) && (GetMoveEffect(m) != EFFECT_HIT
++                || GetMoveTarget(m) != TARGET_SELECTED || !SG133StableActiveType(f, m))) return FALSE;
++        }
++    struct SGTacticalPlan p = {attack, foe};
++    u32 low = SGTacticalPartnerHit(helper, foe, &p), hp = SGTacticalFocusHP(foe);
++    /* Small rounding allowance: a modeled boost must clear the threshold,
++     * not merely equal the HP estimate by an optimistic fixed-point round. */
++    if (!low || low >= hp || low * 3 / 2 <= 2
++        || !SGTacticalTimelyCoverage(hitter, foe, attack, low * 3 / 2 - 2, FALSE)) return FALSE;
++    bool32 rescue = FALSE;
++    for (u32 v = 0; v < 4; v += 2)
++    {
++        enum Type types[3]; GetBattlerTypes(v, FALSE, types);
++        u32 pressure = SGTacticalPressure(v, types), own = gBattleMons[v].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, v);
++        u32 hit = t.physical > t.special ? t.physical : t.special;
++        if (!t.known || pressure >= 65535 || pressure < hit || pressure - hit >= own) return FALSE;
++        if (hit && pressure >= own) rescue = TRUE;
++    }
++    return rescue;
++}
++#endif
++
+ static bool32 SGTacticalOtherCoverage(enum BattlerId actor, enum BattlerId other, const struct SGTacticalPlan *plan)
+ {
+     enum BattlerId partner = actor ^ 2;
+@@ -8029,6 +8095,30 @@
+     if (!selected) goto fallback;
+ #if defined(SG129_LAB_SWITCH)
+     if (forecast) SG134AllocateBlockedPartner(battler, info, r->unusableMask, &bestSlot, &bestTarget);
++    /* Coordinate only on a real partner receipt or a live forecast. A
++     * completed Helping Hand selection is not proof of its execution. */
++    if (prior && prior->move == MOVE_HELPING_HAND && prior->target == battler)
++    {
++        for (u32 f = 1; f < 4; f += 2)
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
++                    && SG137HelpingRescue(battler ^ 2, f, info->moves[i]))
++                { bestSlot = i; bestTarget = f; goto sg137_selected; }
++    }
++    if (forecast || (prior && (prior->target == 1 || prior->target == 3)))
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        {
++            if ((r->unusableMask & (1u << i)) || !info->currentPp[i] || info->moves[i] != MOVE_HELPING_HAND) continue;
++            for (u32 f = 1; f < 4; f += 2)
++                for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                {
++                    enum Move attack = gBattleMons[battler ^ 2].moves[j];
++                    if ((!prior || (prior->target == f && prior->move == attack))
++                        && SG137HelpingRescue(battler, f, attack))
++                    { bestSlot = i; bestTarget = battler ^ 2; goto sg137_selected; }
++                }
++        }
++sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+     SGDoubleNoticeRecord(battler, r, info->moves[bestSlot], bestTarget);
