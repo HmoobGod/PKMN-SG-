@@ -1,0 +1,131 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8484,6 +8484,103 @@
+     return 1 + (10000 - afterWorst) * 10001 + margin;
+ }
+ 
++/* Patch164: legal follow-up recovery while a partner makes bounded
++ * progress against the final opponent. Recheck the current turn and
++ * both allies' conditional KO risks, not the previous forecast. */
++static u32 SG164FollowRecovery(enum BattlerId healer, enum BattlerId foe, enum Move heal, enum Move attack)
++{
++    enum BattlerId hitter = healer ^ 2;
++    bool32 dew=heal==MOVE_LIFE_DEW;
++    if (!gBattleTurnCounter || !IsBattlerAlive(healer) || !IsBattlerAlive(hitter)
++        || !IsBattlerAlive(foe) || IsBattlerAlive(foe ^ 2) || CountUsablePartyMons(1)
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || !IsOnPlayerSide(healer) || IsOnPlayerSide(foe)
++        || (!dew && !SGTacticalSelfHeal(heal)) || heal == MOVE_ROOST
++        || (dew && (GetMoveEffect(heal)!=EFFECT_LIFE_DEW || gBattleMons[hitter].volatiles.healBlock))
++        || !SG161DropKOAvailable(healer,heal) || !SG161DropKOAvailable(hitter,attack)
++        || GetBattlerMoveTargetType(healer,heal) != TARGET_USER
++        || GetMoveTarget(heal) != TARGET_USER || gBattleMons[healer].volatiles.healBlock
++        || attack <= MOVE_NONE || attack >= MOVES_COUNT || GetMoveEffect(attack) != EFFECT_HIT
++        || GetMoveTarget(attack) != TARGET_SELECTED || GetMoveStrikeCount(attack) > 1
++        || !SG133StableActiveType(hitter,attack) || !SGTacticalAllyHealSafe(healer,hitter)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS) return 0;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)) return 0;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE
++                && !(IsOnPlayerSide(b) && i==0 && gBattleMons[b].items[i]==ITEM_LEFTOVERS)) return 0;
++    }
++    struct SGTacticalPlan p={attack,foe};
++    u32 low=SGTacticalPartnerHit(healer,foe,&p), targetHP=SGTacticalFocusHP(foe);
++    if (!low || low*2<targetHP || SGTacticalTimelyCoverage(hitter,foe,attack,low,FALSE)
++        || !SGTacticalBeforeThreats(hitter,foe,attack)) return 0;
++    bool32 enoughPP=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
++    if (!enoughPP) return 0;
++    enum Type ht[3]; GetBattlerTypes(healer,FALSE,ht);
++    bool32 uncertainAttackTrait = SGTacticalTrait(healer, ABILITY_TOUGH_CLAWS)
++        || SGTacticalTrait(healer, ABILITY_STRONG_JAW) || SGTacticalTrait(healer, ABILITY_SHARPNESS)
++        || SGTacticalTrait(healer, ABILITY_IRON_FIST) || SGTacticalTrait(healer, ABILITY_MEGA_LAUNCHER)
++        || SGTacticalTrait(healer, ABILITY_WATER_BUBBLE) || SGTacticalTrait(healer, ABILITY_TRANSISTOR)
++        || SGTacticalTrait(healer, ABILITY_HUGE_POWER) || SGTacticalTrait(healer, ABILITY_PURE_POWER)
++        || SGTacticalTrait(healer, ABILITY_HUSTLE) || SGTacticalTrait(healer, ABILITY_TINTED_LENS)
++        || SGTacticalTrait(healer, ABILITY_NEUROFORCE) || SGTacticalTrait(healer, ABILITY_LIKE_A_DRAGON);
++    /* Do not trade away a reliable immediate knockout. */
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[healer].moves[j];
++        if (!SGTacticalMovePPAvailable(healer,j) || IsBattleMoveStatus(m)) continue;
++        if (uncertainAttackTrait || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(healer,m)
++            || SG144AlternateMayKO(healer,foe,m,ht)) return 0;
++        if (SGTacticalAccuracy(healer,foe,m)==100 && SGTacticalBeforeThreats(healer,foe,m)
++            && SGTacticalPlainRange(healer,foe,m,ht).low+low>=targetHP) return 0;
++    }
++    u32 worst=0,beforeWorst=0,afterWorst=0;
++    bool32 lethalBefore=FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3]; GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v);
++        u32 full=SGTacticalPressure(v,vt), hit=max(t.physical,t.special);
++        u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
++        u32 current=gBattleMons[v].hp, maxHP=gBattleMons[v].maxHP;
++        u32 after=min(maxHP,current+(dew?maxHP/4:(v==healer?SGTacticalHealAmount(v,heal):0)));
++        if (!t.known || full>=65535 || full<hit || full+cost>=after) return 0;
++        if (full+cost>=current) lethalBefore=TRUE;
++        u32 fixed=full-hit+cost;
++        if (fixed>=current || fixed>=after) return 0;
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
++            enum Move m=gBattleMons[foe].moves[j]; known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(foe,m)
++                || MoveIgnoresTargetAbility(m) || SGTacticalRecoveryEarly(healer,foe,heal,m)
++                || !SGTacticalMovePower(foe,v,m)) return 0;
++            struct SG143Odds odds=SG143CritOdds(foe,v,m);
++            if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator) return 0;
++            u32 acc=SG143Accuracy(foe,v,m);
++            beforeWorst=max(beforeWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,current-fixed,FALSE,odds,acc),odds));
++            afterWorst=max(afterWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,after-fixed,FALSE,odds,acc),odds));
++        }
++        if (!known) return 0;
++        worst=max(worst,(full+cost)*10000/after);
++    }
++    if (!lethalBefore || afterWorst>=beforeWorst || afterWorst>5000) return 0;
++    return 1+(10000-afterWorst)*10001+(10000-worst);
++}
++
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -9382,6 +9479,24 @@
+                     }
+         if (bestRecovery) goto sg137_selected;
+     }
++    if (!screenFound && (forecast || prior) && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
++    {
++        u32 bestRecovery=0;
++        enum BattlerId f=IsBattlerAlive(1)?1:3;
++        for (u32 h=0;h<4;h+=2)
++            for (u32 i=0;i<MAX_MON_MOVES;i++)
++                for (u32 j=0;j<MAX_MON_MOVES;j++)
++                {
++                    enum Move heal=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                    u8 mine=battler==h?i:j;
++                    if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        || (prior && (prior->move!=(battler==h?attack:heal)
++                            || prior->target!=(battler==h?f:h)))) continue;
++                    u32 score=SG164FollowRecovery(h,f,heal,attack);
++                    if (score>bestRecovery) {bestRecovery=score;bestSlot=mine;bestTarget=battler==h?h:f;}
++                }
++        if (bestRecovery) goto sg137_selected;
++    }
+     /* Only after existing proven support plans: a narrowly scoped two-hit
+      * rescue, with actual matching first receipt on the second selection. */
+     if (!screenFound && (forecast || prior))
