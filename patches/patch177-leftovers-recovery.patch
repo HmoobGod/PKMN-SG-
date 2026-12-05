@@ -1,0 +1,20 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8820,7 +8820,16 @@
+             || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
+             || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
+             || SGTacticalTrait(b,ABILITY_INFILTRATOR) || SGTacticalTrait(b,ABILITY_VOIDTOUCH)) return FALSE;
+-        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++        /* Patch177: permit one owned Leftovers only. No healing credit is
++         * used in either the immediate or follow-up forecast. Enemy items,
++         * stacked items and every other hold effect retain the old veto. */
++        u32 leftovers=0;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++)
++        {
++            enum Item item=gBattleMons[b].items[i];
++            if (item==ITEM_NONE) continue;
++            if (!IsOnPlayerSide(b) || item!=ITEM_LEFTOVERS || ++leftovers>1) return FALSE;
++        }
+     }
+     struct SGTacticalPlan p={attack,foe},next={attack,other};
+     if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
