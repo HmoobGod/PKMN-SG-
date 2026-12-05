@@ -1,0 +1,28 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8820,15 +8820,20 @@
+             || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
+             || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
+             || SGTacticalTrait(b,ABILITY_INFILTRATOR) || SGTacticalTrait(b,ABILITY_VOIDTOUCH)) return FALSE;
+-        /* Patch177: permit one owned Leftovers only. No healing credit is
+-         * used in either the immediate or follow-up forecast. Enemy items,
+-         * stacked items and every other hold effect retain the old veto. */
+-        u32 leftovers=0;
++        /* Patch178: one owned passive recovery/status berry or Leftovers.
++         * No prospective item benefit credited. Preserve enemy/stack veto;
++         * berry consumption must not introduce an uncertain order or transfer. */
++        u32 held=0;
+         for (u32 i=0;i<MAX_MON_ITEMS;i++)
+         {
+             enum Item item=gBattleMons[b].items[i];
+             if (item==ITEM_NONE) continue;
+-            if (!IsOnPlayerSide(b) || item!=ITEM_LEFTOVERS || ++leftovers>1) return FALSE;
++            if (!IsOnPlayerSide(b) || ++held>1) return FALSE;
++            if (item==ITEM_LEFTOVERS) continue;
++            if (item!=ITEM_LUM_BERRY && item!=ITEM_PECHA_BERRY && item!=ITEM_RAWST_BERRY
++                && item!=ITEM_ORAN_BERRY && item!=ITEM_SITRUS_BERRY) return FALSE;
++            if (SGTacticalTrait(b,ABILITY_UNBURDEN) || SGTacticalTrait(b,ABILITY_HARVEST)
++                || SGTacticalTrait(b,ABILITY_CUD_CHEW) || SGTacticalTrait(b^2,ABILITY_SYMBIOSIS)) return FALSE;
+         }
+     }
+     struct SGTacticalPlan p={attack,foe},next={attack,other};
