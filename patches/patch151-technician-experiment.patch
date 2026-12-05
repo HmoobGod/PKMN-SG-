@@ -1,0 +1,41 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3954,10 +3954,37 @@
+     return SGTacticalDamageRangePowerAttack(battler, foe, move, ownTypes, foeTypes, power, 0);
+ }
+ 
++/* Patch151 experiment: model only active, unlocked Technician for ordinary
++ * direct attacks. Do not inflate unsupported ability/power combinations. */
++static u32 SG151OwnedTechnicianPower(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 power)
++{
++    if (!IsOnPlayerSide(actor) || !IsBattlerAlive(actor) || !IsBattlerAlive(foe)
++        || power == 0 || power > 60 || power != GetMovePower(move)
++        || GetMoveEffect(move) != EFFECT_HIT || GetMoveTarget(move) != TARGET_SELECTED
++        || GetMoveStrikeCount(move) > 1 || IsBattleMoveStatus(move)
++        || gBattleWeather || gFieldStatuses || gBattleMons[actor].volatiles.gastroAcid
++        || gBattleMons[actor].volatiles.overwrittenAbility || gBattleMons[actor].volatiles.transformed
++        || GetActiveGimmick(actor) != GIMMICK_NONE || GetActiveGimmick(foe) != GIMMICK_NONE
++        || gBattleMons[foe].volatiles.substitute) return power;
++    for (u32 b = 0; b < gBattlersCount; b++)
++    {
++        if (IsBattlerAlive(b) && (SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b, ABILITY_OMEGA))) return power;
++        if (IsBattlerAlive(b)) for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE) return power;
++    }
++    bool32 active = gBattleMons[actor].ability == ABILITY_TECHNICIAN;
++    for (u32 i = 1; i <= MAX_MON_INNATES; i++)
++        if (GetSpeciesInnate(gBattleMons[actor].species, i) == ABILITY_TECHNICIAN
++            && IsInnateUnlockedByLevel(i, gBattleMons[actor].level)) active = TRUE;
++    return active ? uq4_12_multiply_by_int_half_down(UQ_4_12(1.5), power) : power;
++}
++
+ static struct SGTacticalRange SGTacticalDamageRange(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3])
+ {
+-    struct SGTacticalRange r = SGTacticalDamageRangePower(battler, foe, move, ownTypes, foeTypes, SGTacticalMovePower(battler, foe, move));
++    u32 power = SG151OwnedTechnicianPower(battler, foe, move, SGTacticalMovePower(battler, foe, move));
++    struct SGTacticalRange r = SGTacticalDamageRangePower(battler, foe, move, ownTypes, foeTypes, power);
+     /* Fixed equal-power double strikes use per-strike base power. Treat
+      * the second strike as possible damage, not a guaranteed low roll. */
+     if (GetMoveEffect(move) == EFFECT_HIT && GetMoveStrikeCount(move) == 2)
