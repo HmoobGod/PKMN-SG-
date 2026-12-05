@@ -1,0 +1,38 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8391,7 +8391,10 @@
+             if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
+             enum Move m = gBattleMons[f].moves[j]; known = TRUE;
+             if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+-                || (physical ? !IsBattleMovePhysical(m) : !IsBattleMoveSpecial(m)) || GetMoveStrikeCount(m) > 1
++                /* Patch170: the timely removed foe need not share the surviving
++                 * threat's offensive category. Only the surviving foe is
++                 * passed to the lowered-stat conditional risk model. */
++                || ((!damaging || !physical || f == other) && (physical ? !IsBattleMovePhysical(m) : !IsBattleMoveSpecial(m))) || GetMoveStrikeCount(m) > 1
+                 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)
+                 || SGTacticalRecoveryEarly(setter,f,drop,m)) return FALSE;
+         }
+@@ -8404,7 +8407,22 @@
+         if (!SGTacticalMovePPAvailable(setter,j) || (m == drop && !damaging)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+             || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(setter,m)) return FALSE;
+-        for (u32 f = 1; f < 4; f += 2) if (SG144AlternateMayKO(setter,f,m,types)) return FALSE;
++        for (u32 f = 1; f < 4; f += 2)
++        {
++            if (!SG144AlternateMayKO(setter,f,m,types)) continue;
++            if (!damaging || !physical || f == other) return FALSE;
++            /* A helper KO of the already-covered foe is redundant unless
++             * a swapped direct pair may instead remove both threats. */
++            enum Type ht[3]; GetBattlerTypes(hitter,FALSE,ht);
++            for (u32 k=0;k<MAX_MON_MOVES;k++)
++            {
++                enum Move alt=gBattleMons[hitter].moves[k];
++                if (!SGTacticalMovePPAvailable(hitter,k)) continue;
++                if (IsBattleMoveStatus(alt) || GetMoveEffect(alt)!=EFFECT_HIT
++                    || GetMoveTarget(alt)!=TARGET_SELECTED || GetMoveStrikeCount(alt)>1
++                    || !SG133StableActiveType(hitter,alt) || SG144AlternateMayKO(hitter,other,alt,ht)) return FALSE;
++            }
++        }
+     }
+     bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = risk != NULL;
+     u32 beforeWorst=0, afterWorst=0, afterBest=10000, riskGain=0;
