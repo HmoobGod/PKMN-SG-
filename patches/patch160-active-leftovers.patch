@@ -1,0 +1,15 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8270,7 +8270,11 @@
+             || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
+             || gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.encoreTimer
+             || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return FALSE;
+-        for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
++        /* Passive owned Leftovers changes only end-of-turn recovery; no
++         * recovery is credited by the immediate drop/KO survival forecast. */
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE
++                && !(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return FALSE;
+     }
+     enum Type types[3]; GetBattlerTypes(other, FALSE, types);
+     if (!SGTacticalControl(setter, other, drop, types, 0)
