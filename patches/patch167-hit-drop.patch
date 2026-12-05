@@ -1,0 +1,123 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5723,16 +5723,14 @@
+     bool32 spread[2];
+ };
+ 
+-static bool32 SGTacticalDropImpact(enum BattlerId actor, enum BattlerId foe, enum Move move,
+-                                   struct SGTacticalDropImpact *out)
++static bool32 SG167DropImpactMode(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                   struct SGTacticalDropImpact *out, int a, int s)
+ {
+     if (actor >= 4 || foe >= 4 || move <= MOVE_NONE || move >= MOVES_COUNT
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
+         || gBattleTypeFlags & (BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_TWO_OPPONENTS)
+         || gFieldStatuses & STATUS_FIELD_TRICK_ROOM || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe)
+         || gSideTimers[GetBattlerSide(foe)].followmeTimer) return FALSE;
+-    int a, s;
+-    SGTacticalDropSteps(move, &a, &s);
+     if (!(a || s) || !SGTacticalSupportReady(actor, move)
+         || SGTacticalAccuracy(actor, foe, move) != 100) return FALSE;
+     for (enum BattlerId i = 0; i < 4; i++)
+@@ -5792,6 +5790,13 @@
+     return TRUE;
+ }
+ 
++static bool32 SGTacticalDropImpact(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                                   struct SGTacticalDropImpact *out)
++{
++    int a,s; SGTacticalDropSteps(move,&a,&s);
++    return SG167DropImpactMode(actor,foe,move,out,a,s);
++}
++
+ static u32 SGTacticalTeamDropGrade(enum BattlerId actor, enum BattlerId foe, enum Move move,
+                                   u32 score, const struct SGTacticalPlan *plan)
+ {
+@@ -8282,12 +8287,38 @@
+     return FALSE;
+ }
+ 
++/* Patch167: reliable non-contact damaging stat suppression. Only the
++ * native single guaranteed additional effect is credited, not its damage
++ * or future stat drops. Existing status-only callers stay unchanged. */
++static bool32 SG167HitDrop(enum BattlerId actor, enum BattlerId foe, enum Move move, int *a, int *sp)
++{
++    if (IsBattleMoveStatus(move) || GetMoveEffect(move)!=EFFECT_HIT
++        || GetMoveTarget(move)!=TARGET_SELECTED || GetBattlerMoveTargetType(actor,move)!=TARGET_SELECTED
++        || MoveMakesContact(move) || GetMoveStrikeCount(move)>1 || GetMoveAdditionalEffectCount(move)!=1
++        || !SG133StableActiveType(actor,move) || SGTacticalAccuracy(actor,foe,move)!=100
++        || SGTacticalRedirectRisk(actor,foe,move) || SGTacticalTrait(actor,ABILITY_SHEER_FORCE)
++        || SGTacticalTrait(foe,ABILITY_SHIELD_DUST) || SGTacticalHeld(foe,HOLD_EFFECT_COVERT_CLOAK)
++        || SGTacticalTrait(foe,ABILITY_STAMINA) || SGTacticalTrait(foe,ABILITY_BERSERK)
++        || SGTacticalTrait(foe,ABILITY_WEAK_ARMOR) || SGTacticalTrait(foe,ABILITY_ANGER_POINT)
++        || SGTacticalTrait(foe,ABILITY_RATTLED) || SGTacticalTrait(foe,ABILITY_JUSTIFIED)
++        || SGTacticalTrait(foe,ABILITY_MOTOR_DRIVE) || SGTacticalTrait(foe,ABILITY_STEAM_ENGINE)) return FALSE;
++    const struct AdditionalEffect *e=GetMoveAdditionalEffectById(move,0);
++    if (e->self || e->onlyIfTargetRaisedStats || e->onChargeTurnOnly || e->preAttackEffect || e->chance!=100) return FALSE;
++    if (e->moveEffect==MOVE_EFFECT_ATK_MINUS_1) *a=1;
++    else if (e->moveEffect==MOVE_EFFECT_SP_ATK_MINUS_1) *sp=1;
++    else return FALSE;
++    enum Type types[3]; GetBattlerTypes(actor,FALSE,types);
++    return SGTacticalPlainRange(actor,foe,move,types).low>0;
++}
++
+ static bool32 SG152DropKO(enum BattlerId setter, enum BattlerId foe, enum Move drop, enum Move attack, u32 *risk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     int a, sp;
+     if (drop <= MOVE_NONE || drop >= MOVES_COUNT || attack <= MOVE_NONE || attack >= MOVES_COUNT) return FALSE;
+     SGTacticalDropSteps(drop, &a, &sp);
++    bool32 damaging = !a && !sp && SG167HitDrop(setter,other,drop,&a,&sp);
++    if (damaging && risk) return FALSE;
+     /* Patch158: reuse the exact same ordinary and conditional risk bounds
+      * for a single-category Special Attack drop; never credit both categories. */
+     bool32 physical = a != 0;
+@@ -8315,13 +8346,13 @@
+                 && !(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return FALSE;
+     }
+     enum Type types[3]; GetBattlerTypes(other, FALSE, types);
+-    if (!SGTacticalControlMode(setter, other, drop, types, 0, gBattleTurnCounter != 0)
++    if ((!damaging && !SGTacticalControlMode(setter, other, drop, types, 0, gBattleTurnCounter != 0))
+         || SGTacticalRedirectRisk(setter, other, drop)) return FALSE;
+     struct SGTacticalPlan p = {attack, foe};
+     if (!SGTacticalTimelyCoverage(hitter, foe, attack, SGTacticalPartnerHit(setter, foe, &p), FALSE)
+         || SG143Accuracy(hitter, foe, attack) != 100) return FALSE;
+     struct SGTacticalDropImpact impact = {0};
+-    if (!SGTacticalDropImpact(setter, other, drop, &impact)) return FALSE;
++    if (!SG167DropImpactMode(setter, other, drop, &impact,a,sp)) return FALSE;
+     for (u32 f = 1; f < 4; f += 2)
+     {
+         bool32 known = FALSE;
+@@ -8340,7 +8371,7 @@
+     for (u32 j = 0; j < MAX_MON_MOVES; j++)
+     {
+         enum Move m = gBattleMons[setter].moves[j];
+-        if (!SGTacticalMovePPAvailable(setter,j) || m == drop) continue;
++        if (!SGTacticalMovePPAvailable(setter,j) || (m == drop && !damaging)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+             || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(setter,m)) return FALSE;
+         for (u32 f = 1; f < 4; f += 2) if (SG144AlternateMayKO(setter,f,m,types)) return FALSE;
+@@ -8359,7 +8390,7 @@
+         u32 k = v/2, hp = gBattleMons[v].hp, full = SGTacticalPressure(v,vt);
+         struct SGTacticalThreat t = SGTacticalReadThreat(foe,v);
+         u32 removed = max(t.physical,t.special), remaining = impact.before[k];
+-        u32 cost = v == hitter ? SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp) : 0;
++        u32 cost = v == hitter ? SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp) : (damaging ? SGTacticalAttackCost(v,other,drop,gBattleMons[other].hp) : 0);
+         if (!t.known || full >= 65535 || full < removed + remaining || cost >= hp) return FALSE;
+         u32 fixed = full - removed - remaining;
+         if (fixed + impact.after[k] + cost >= hp)
+@@ -8368,6 +8399,14 @@
+             ordinarySafe=FALSE;
+         }
+         if (fixed + remaining + cost >= hp && impact.after[k] < remaining) rescue=TRUE;
++        if (damaging)
++        {
++            u32 before=0, after=0;
++            if (gBattleMons[other].statStages[physical?STAT_ATK:STAT_SPATK]!=DEFAULT_STAT_STAGE
++                || SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
++                || fixed+cost>=hp || !SG153DropRisk(other,v,hp-fixed-cost,lowered,&before,&after)
++                || after>before || after>5000) return FALSE;
++        }
+         if (riskValid)
+         {
+             u32 before=0, after=0;
