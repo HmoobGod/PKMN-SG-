@@ -1,0 +1,67 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2566,6 +2566,39 @@
+         && gBattleStruct->teamGotExpMsgPrinted && !(gBattleStruct->expSentInMons & (1u << slot));
+ }
+ 
++/* Patch150: native mixed recoil level-up receipt, text and stat pages only. */
++bool32 SG150MixedRecoilLevelScope(void)
++{
++    extern const u8 BattleScript_LevelUp[];
++    enum BattlerId foe = gBattlerFainted;
++    if (!SG148MixedRecoilContext(foe, TRUE)
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || (gBattlescriptCurrInstr != BattleScript_LevelUp + 6
++            && gBattlescriptCurrInstr != BattleScript_LevelUp + 12)
++        || gBattleScripting.getexpState != 5
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
++        || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
++        || !gBattleStruct->battlerState[foe].fainted
++        || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe]))) return FALSE;
++    enum BattlerId absent = gBattleMons[0].hp == 0 ? 0 : 2;
++    u32 slot = gBattleStruct->expGetterMonId;
++    if (slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
++        || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
++        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[absent]
++        || !(gLeveledUpInBattle & (1u << slot))) return FALSE;
++    enum BattlerId recipient = (gBattlerPartyIndexes[2] == slot && !(gAbsentBattlerFlags & 4))
++        ? 2 : (!(gAbsentBattlerFlags & 1) ? 0 : 2);
++    if (gBattleStruct->expGetterBattlerId != recipient) return FALSE;
++    struct Pokemon *mon = &gPlayerParty[slot];
++    if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon)
++        || GetMonData(mon, MON_DATA_LEVEL) <= gBattleResources->beforeLvlUp->level) return FALSE;
++    if (gBattlescriptCurrInstr == BattleScript_LevelUp + 12)
++        return gBattleControllerExecFlags == 0;
++    const u8 *buffer = gBattleResources->bufferA[foe];
++    return gBattleControllerExecFlags == (1u << foe) && gBattleCommunication[MSG_DISPLAY] == 1
++        && buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_PKMNGREWTOLV;
++}
++
+ /* Patch59: a surviving owned attacker can finish an opposing mon in
+  * the same action turn after its teammate fainted and became absent.
+  * This witness is only the exact nonchoice faint printer, never a
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -2305,6 +2305,11 @@
+             && gBattleStruct->teamGotExpMsgPrinted
+             && !(gBattleStruct->expSentInMons & (1u << gBattleStruct->expGetterMonId));
+     case STRINGID_PKMNGREWTOLV:
++        {
++            extern bool32 SG150MixedRecoilLevelScope(void);
++            if ((battler == 1 || battler == 3) && battler == gBattlerAttacker
++                && SG150MixedRecoilLevelScope()) return TRUE;
++        }
+         /* printstring routes via the attacker, not necessarily the EXP
+          * recipient's controller (Marvin: printer 0, recipient 2). */
+         return (battler == 0 || battler == 2) && battler == gBattlerAttacker
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -6526,6 +6526,8 @@
+         return FALSE;
+     if (state == 3 && SGReconstructionMixedActionExpScope())
+         return TRUE;
++    extern bool32 SG150MixedRecoilLevelScope(void);
++    if (state == 5 && SG150MixedRecoilLevelScope()) return TRUE;
+     if (!SGReconstructionDoubleNoticeScope(FALSE)
+         && (state != 3 || !SGReconstructionResidualDoubleExpScope()))
+         return FALSE;
