@@ -1,0 +1,25 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8897,7 +8897,21 @@
+                     if (hit+cost+burn>=hp && healed>hp)
+                     {
+                         u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
+-                        if (critical+cost+burn>=healed) return FALSE;
++                        if (critical+cost+burn>=healed)
++                        {
++                            /* Patch176: last-resort ordinary poison recovery.
++                             * Require low conditional KO risk even budgeting
++                             * poison as if it occurs; before-risk uses direct
++                             * damage only. No assumed target/move frequency. */
++                            if (e->moveEffect!=MOVE_EFFECT_POISON || hp<=cost
++                                || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2) return FALSE;
++                            struct SG143Odds odds=SG143CritOdds(other,v,m);
++                            if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator) return FALSE;
++                            u32 acc=SG143Accuracy(other,v,m);
++                            u32 before=SG144RiskUnits(SG143ScreenKOWeight(other,v,m,hp-cost,FALSE,odds,acc),odds);
++                            u32 after=SG144RiskUnits(SG143ScreenKOWeight(other,v,m,healed-cost-burn,FALSE,odds,acc),odds);
++                            if (before<7500 || after>1000 || before-after<6500) return FALSE;
++                        }
+                         rescue=TRUE;
+                     }
+                 }
