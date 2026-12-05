@@ -1,0 +1,79 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2482,14 +2482,15 @@
+  * owned ally. Reuse the two original automatic receipts, never the enemy
+  * selected-action buffer. The native faint script and EXP printer are
+  * separate admissions. No reward, menu, party selection or RNG changes. */
+-static bool32 SG148MixedRecoilContext(enum BattlerId foe)
++static bool32 SG148MixedRecoilContext(enum BattlerId foe, bool32 exp)
+ {
+     if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
+         || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
+         || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
+         || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
+         || (foe != 1 && foe != 3) || gBattlerAttacker != foe
+-        || (gAbsentBattlerFlags != 1 && gAbsentBattlerFlags != 4)
++        || (gAbsentBattlerFlags != 1 && gAbsentBattlerFlags != 4
++            && !(exp && gAbsentBattlerFlags == 0))
+         || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
+         || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
+         || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
+@@ -2500,7 +2501,11 @@
+         || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT
+         || GetMoveEffect(gCurrentMove) != EFFECT_RECOIL || !GetMoveRecoil(gCurrentMove))
+         return FALSE;
+-    enum BattlerId absent = gAbsentBattlerFlags == 1 ? 0 : 2;
++    /* GiveExp can clear the absent mask before emitting the individual or
++     * team message. Identify the missing ally from native HP plus the
++     * same-turn original receipt and actual party HP, not the stale mask. */
++    enum BattlerId absent = gBattleMons[0].hp == 0 ? 0 : 2;
++    if (gAbsentBattlerFlags && gAbsentBattlerFlags != (1u << absent)) return FALSE;
+     if (gBattleMons[absent].hp != 0 || !IsBattlerAlive(absent ^ 2)) return FALSE;
+     for (u32 i = 0; i < 4; i++)
+     {
+@@ -2515,7 +2520,7 @@
+ {
+     extern const u8 BattleScript_SGOwnedFaintNotice[];
+     enum BattlerId foe = gBattlerFainted;
+-    if (!SG148MixedRecoilContext(foe) || !InBattleRunningActions()
++    if (!SG148MixedRecoilContext(foe, FALSE) || !InBattleRunningActions()
+         || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
+         || gBattleScripting.battler != foe || gBattleControllerExecFlags != (1u << foe)
+         || gBattleCommunication[MSG_DISPLAY] != 1 || !gBattleStruct->battlerState[foe].fainted)
+@@ -2532,19 +2537,24 @@
+ static bool32 SG148MixedRecoilExp(void)
+ {
+     enum BattlerId foe = gBattlerFainted;
+-    if (!SG148MixedRecoilContext(foe)
++    if (!SG148MixedRecoilContext(foe, TRUE)
+         || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
+         || gBattlescriptCurrInstr != BattleScript_GiveExp + 6 || gBattleScripting.getexpState != 3
+         || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
+         || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
+         || !gBattleStruct->battlerState[foe].fainted
+         || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe]))) return FALSE;
+-    enum BattlerId printer = gAbsentBattlerFlags == 1 ? 2 : 0;
++    enum BattlerId absent = gBattleMons[0].hp == 0 ? 0 : 2;
++    enum BattlerId survivor = absent ^ 2;
+     u32 slot = gBattleStruct->expGetterMonId;
++    /* Match the original GiveExp controller-routing formula. A bench
++     * recipient may print through controller 0 with absent mask cleared. */
++    enum BattlerId printer = (gBattlerPartyIndexes[2] == slot && !(gAbsentBattlerFlags & 4))
++        ? 2 : (!(gAbsentBattlerFlags & 1) ? 0 : 2);
+     if (gBattleStruct->expGetterBattlerId != printer || gBattleControllerExecFlags != (1u << printer)
+         || slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
+         || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
+-        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[printer ^ 2]) return FALSE;
++        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[absent]) return FALSE;
+     struct Pokemon *mon = &gPlayerParty[slot];
+     if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon)) return FALSE;
+     const u8 *buffer = gBattleResources->bufferA[printer];
+@@ -2552,7 +2562,7 @@
+     u16 id = buffer[2] | (buffer[3] << 8);
+     if (id == STRINGID_PKMNGAINEDEXP)
+         return (gBattleStruct->expSentInMons & (1u << slot)) || MonHasItemHoldEffect(mon, HOLD_EFFECT_EXP_SHARE);
+-    return id == STRINGID_TEAMGAINEDEXP && slot != gBattlerPartyIndexes[printer]
++    return id == STRINGID_TEAMGAINEDEXP && slot != gBattlerPartyIndexes[survivor]
+         && gBattleStruct->teamGotExpMsgPrinted && !(gBattleStruct->expSentInMons & (1u << slot));
+ }
+ 
