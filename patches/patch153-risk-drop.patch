@@ -1,0 +1,120 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8123,7 +8123,34 @@
+ /* Patch152: complementary attack suppression and timely partner KO.
+  * The ordinary full-focus bound is retained for both allies; only the
+  * removed foe's known hit is subtracted. No credit against critical hits. */
+-static bool32 SG152DropKO(enum BattlerId setter, enum BattlerId foe, enum Move drop, enum Move attack)
++/* Patch153: conditional remaining-hit KO risk, critical branch deliberately
++ * retains the original offense. No target/move frequency or RNG inference.
++ * Reuse the ordinary-drop guards and native-derived 16-roll model. */
++static bool32 SG153DropRisk(enum BattlerId other, enum BattlerId v, u32 hp, u32 lowered,
++                            u32 *before, u32 *after)
++{
++    enum Type ot[3], vt[3]; GetBattlerTypes(other,FALSE,ot); GetBattlerTypes(v,FALSE,vt);
++    if (!hp || !lowered || SGTacticalTrait(v,ABILITY_UNAWARE)) return FALSE;
++    for (u32 j=0; j<MAX_MON_MOVES; j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++        enum Move m=gBattleMons[other].moves[j];
++        struct SG143Odds odds=SG143CritOdds(other,v,m);
++        u32 acc=SG143Accuracy(other,v,m), power=SGTacticalMovePower(other,v,m);
++        u32 normal[SG138_ROLL_COUNT], reduced[SG138_ROLL_COUNT], crit[SG138_ROLL_COUNT];
++        if (!power || !odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator) return FALSE;
++        SG143DamageRollsMode(other,v,m,ot,vt,power,0,normal,FALSE,FALSE);
++        SG143DamageRollsMode(other,v,m,ot,vt,power,lowered,reduced,FALSE,FALSE);
++        SG143DamageRollsMode(other,v,m,ot,vt,power,0,crit,TRUE,FALSE);
++        u32 c=SG138KOCount(crit,hp)*odds.numerator;
++        u32 x=SG144RiskUnits(acc*(SG138KOCount(normal,hp)*(odds.denominator-odds.numerator)+c),odds);
++        u32 y=SG144RiskUnits(acc*(SG138KOCount(reduced,hp)*(odds.denominator-odds.numerator)+c),odds);
++        if (y>x) return FALSE;
++        *before=max(*before,x); *after=max(*after,y);
++    }
++    return TRUE;
++}
++static bool32 SG152DropKO(enum BattlerId setter, enum BattlerId foe, enum Move drop, enum Move attack, u32 *risk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     int a, sp;
+@@ -8177,7 +8204,14 @@
+             || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(setter,m)) return FALSE;
+         for (u32 f = 1; f < 4; f += 2) if (SG144AlternateMayKO(setter,f,m,types)) return FALSE;
+     }
+-    bool32 rescue = FALSE;
++    bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = risk != NULL;
++    u32 beforeWorst=0, afterWorst=0, afterBest=10000, riskGain=0;
++    u32 lowered=SGTacticalLoweredOffense(other,STAT_ATK,a);
++    /* Do not assume a removed foe's ally-dependent bonus persists or vanishes. */
++    if (SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
++        || gBattleMons[other].statStages[STAT_ATK]!=DEFAULT_STAT_STAGE
++        || SGTacticalTrait(other,ABILITY_HYPER_CUTTER) || SG143Accuracy(setter,other,drop)!=100)
++        riskValid=FALSE;
+     for (u32 v = 0; v < 4; v += 2)
+     {
+         enum Type vt[3]; GetBattlerTypes(v,FALSE,vt);
+@@ -8187,10 +8221,26 @@
+         u32 cost = v == hitter ? SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp) : 0;
+         if (!t.known || full >= 65535 || full < removed + remaining || cost >= hp) return FALSE;
+         u32 fixed = full - removed - remaining;
+-        if (fixed + impact.after[k] + cost >= hp) return FALSE;
+-        if (fixed + remaining + cost >= hp && impact.after[k] < remaining) rescue = TRUE;
++        if (fixed + impact.after[k] + cost >= hp)
++        {
++            if (risk == NULL) return FALSE;
++            ordinarySafe=FALSE;
++        }
++        if (fixed + remaining + cost >= hp && impact.after[k] < remaining) rescue=TRUE;
++        if (riskValid)
++        {
++            u32 before=0, after=0;
++            if (fixed + cost >= hp || !SG153DropRisk(other,v,hp-fixed-cost,lowered,&before,&after)) riskValid=FALSE;
++            else { beforeWorst=max(beforeWorst,before); afterWorst=max(afterWorst,after); afterBest=min(afterBest,after); riskGain=max(riskGain,before-after); }
++        }
+     }
+-    return rescue;
++    /* Preserve Patch152 ordinary-safe admissions. For borderline cases,
++     * allow only a materially reduced modeled risk <=50% for each ally,
++     * and only when the unmitigated worst risk is at least 75%. */
++    if (ordinarySafe) return risk == NULL && rescue;
++    if (!risk || !rescue || !riskValid || beforeWorst<7500 || afterWorst>5000 || riskGain<2500) return FALSE;
++    *risk=afterWorst*10001+afterBest;
++    return TRUE;
+ }
+ 
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+@@ -9067,7 +9117,7 @@
+                         if ((r->unusableMask & (1u << mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move != (battler == h ? attack : drop)
+                                 || prior->target != (battler == h ? f : f ^ 2)))) continue;
+-                        if (SG152DropKO(h,f,drop,attack))
++                        if (SG152DropKO(h,f,drop,attack,NULL))
+                         { bestSlot = mine; bestTarget = battler == h ? f ^ 2 : f; goto sg137_selected; }
+                     }
+     /* Only after existing proven support plans: a narrowly scoped two-hit
+@@ -9086,6 +9136,26 @@
+                     u32 score = SG145PairRescue(f,battler == 0 ? mine : theirs,battler == 0 ? theirs : mine);
+                     if (score > bestPair) { bestPair = score; bestSlot = i; bestTarget = f; }
+                 }
++        /* Borderline drop/KO is a last resort, never ahead of a previous
++         * admitted screen, ordinary drop or weighted two-hit rescue. */
++        if (!bestPair)
++        {
++            u32 bestRisk=100020001;
++            for (u32 h=0; h<4; h+=2)
++                for (u32 f=1; f<4; f+=2)
++                    for (u32 i=0; i<MAX_MON_MOVES; i++)
++                        for (u32 j=0; j<MAX_MON_MOVES; j++)
++                        {
++                            enum Move drop=gBattleMons[h].moves[i], attack=gBattleMons[h^2].moves[j];
++                            u8 mine=battler==h?i:j;
++                            if ((r->unusableMask & (1u<<mine)) || !info->currentPp[mine]
++                                || (prior && (prior->move != (battler==h?attack:drop)
++                                    || prior->target != (battler==h?f:f^2)))) continue;
++                            u32 risk;
++                            if (SG152DropKO(h,f,drop,attack,&risk) && risk<bestRisk)
++                            { bestRisk=risk; bestSlot=mine; bestTarget=battler==h?f^2:f; }
++                        }
++        }
+     }
+ sg137_selected:;
+ #endif
