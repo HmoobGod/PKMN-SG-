@@ -1,0 +1,52 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8670,6 +8670,10 @@
+ 
+ /* Patch173: conditional secondary-burn survival with native Safeguard.
+  * No future KO guarantee; require a currently viable timely next KO. */
++/* Patch181: reuse the native-derived first residual tick forecast for
++ * Safeguard plus a distinct timely KO. No credit against direct damage. */
++static bool32 SG175ResidualEffect(enum MoveEffect e);
++static u32 SG175ResidualTick(enum BattlerId foe, enum BattlerId v, enum MoveEffect e, const enum Type vt[3]);
+ static bool32 SG173BurnKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
+ {
+     enum BattlerId hitter=setter^2, other=foe^2;
+@@ -8723,7 +8727,10 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->self || e->moveEffect!=MOVE_EFFECT_BURN) return FALSE;
++                if (e->self || !SG175ResidualEffect(e->moveEffect)) return FALSE;
++                if (e->moveEffect!=MOVE_EFFECT_BURN
++                    && (SGTacticalTrait(f,ABILITY_CORROSION) || SGTacticalTrait(f,ABILITY_MOLD_BREAKER)
++                        || SGTacticalTrait(f,ABILITY_TERAVOLT) || SGTacticalTrait(f,ABILITY_TURBOBLAZE))) return FALSE;
+             }
+         }
+         if (!known) return FALSE;
+@@ -8737,22 +8744,18 @@
+         u32 hp=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         if (!t.known || !o.known || full>=65535 || full!=removed+remaining || remaining+cost>=hp) return FALSE;
+-        if (SGTacticalType(vt,TYPE_FIRE) || SGTacticalTrait(v,ABILITY_MAGIC_GUARD)
+-            || SGTacticalTrait(v,ABILITY_WATER_VEIL) || SGTacticalTrait(v,ABILITY_WATER_BUBBLE)
+-            || SGTacticalTrait(v,ABILITY_THERMAL_EXCHANGE) || SGTacticalTrait(v,ABILITY_PURIFYING_SALT)
+-            || SGTacticalTrait(v,ABILITY_SHIELD_DUST)) continue;
+-        u32 burn=max(1,gBattleMons[v].maxHP/((GetConfig(B_BURN_DAMAGE)>=GEN_7 || GetConfig(B_BURN_DAMAGE)==GEN_1)?16:8));
+-        if (SGTacticalTrait(v,ABILITY_HEATPROOF)) burn=max(1,burn/2);
+         for (u32 j=0;j<MAX_MON_MOVES;j++)
+         {
+             if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
+             enum Move m=gBattleMons[other].moves[j];
+             u32 hit=SGTacticalDamage(other,v,m,ot,vt);
+-            if (!hit || hit+cost+burn<hp) continue;
++            if (!hit) continue;
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->moveEffect==MOVE_EFFECT_BURN && !e->self && !e->onlyIfTargetRaisedStats
++                u32 tick=SG175ResidualTick(other,v,e->moveEffect,vt);
++                if (SG175ResidualEffect(e->moveEffect) && tick && hit+cost+tick>=hp
++                    && !e->self && !e->onlyIfTargetRaisedStats
+                     && !e->onChargeTurnOnly && !e->preAttackEffect
+                     && (!e->chance || !SGTacticalTrait(other,ABILITY_SHEER_FORCE))) rescue=TRUE;
+             }
