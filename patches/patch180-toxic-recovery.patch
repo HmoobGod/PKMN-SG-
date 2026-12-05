@@ -1,0 +1,49 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8766,7 +8766,7 @@
+  * Model a possible first tick only, never a guaranteed status or future KO. */
+ static bool32 SG175ResidualEffect(enum MoveEffect e)
+ {
+-    return e==MOVE_EFFECT_BURN || e==MOVE_EFFECT_POISON;
++    return e==MOVE_EFFECT_BURN || e==MOVE_EFFECT_POISON || e==MOVE_EFFECT_TOXIC;
+ }
+ static u32 SG175ResidualTick(enum BattlerId foe, enum BattlerId v, enum MoveEffect e, const enum Type vt[3])
+ {
+@@ -8783,13 +8783,13 @@
+     }
+     if (SGTacticalTrait(v,ABILITY_HAUNTED) || SGTacticalTrait(v,ABILITY_COMATOSE)
+         || (SGTacticalType(vt,TYPE_GRASS) && SGTacticalSideTrait(v,ABILITY_FLOWER_VEIL))) return 0;
+-    if (e==MOVE_EFFECT_POISON)
++    if (e==MOVE_EFFECT_POISON || e==MOVE_EFFECT_TOXIC)
+     {
+         if (SGTacticalTrait(v,ABILITY_IMMUNITY) || SGTacticalTrait(v,ABILITY_POISON_HEAL)
+             || SGTacticalSideTrait(v,ABILITY_PASTEL_VEIL)) return 0;
+         if (!SGTacticalTrait(foe,ABILITY_CORROSION) && (SGTacticalType(vt,TYPE_STEEL)
+             || SGTacticalType(vt,TYPE_POISON) || SGTacticalTrait(v,ABILITY_VALKYRIE))) return 0;
+-        return max(1,hp/8);
++        return max(1,hp/(e==MOVE_EFFECT_TOXIC?16:8));
+     }
+     return 0;
+ }
+@@ -8884,7 +8884,7 @@
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+                 if (e->self || !SG175ResidualEffect(e->moveEffect)) return FALSE;
+-                if (e->moveEffect==MOVE_EFFECT_POISON) poisonContext=TRUE;
++                if (e->moveEffect==MOVE_EFFECT_POISON || e->moveEffect==MOVE_EFFECT_TOXIC) poisonContext=TRUE;
+             }
+         }
+         if (!known) return FALSE;
+@@ -8929,7 +8929,11 @@
+                     /* Model the first residual tick even if status is probabilistic.
+                      * Require both allies to survive; no credit for later heals. */
+                     if (hit+cost+burn>=healed) return FALSE;
+-                    if (hit+cost+burn>=hp && healed>hp)
++                    /* New toxic plans must also cross a direct-damage survival
++                     * bound; residual-only risk is left to the existing policy.
++                     * Still charge the full first native toxic tick. */
++                    if (hit+cost+burn>=hp && healed>hp
++                        && (e->moveEffect!=MOVE_EFFECT_TOXIC || hit+cost>=hp))
+                     {
+                         u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
+                         if (critical+cost+burn>=healed)
