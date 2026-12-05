@@ -1,0 +1,105 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8384,6 +8384,81 @@
+     return TRUE;
+ }
+ 
++/* Patch166: coordinate a legal first-turn flinch against the unremoved
++ * foe and a native timely KO against its partner. Do not credit the flinch
++ * beyond this turn, or override a sufficient direct KO or team heal. */
++static bool32 SG166FakeKO(enum BattlerId helper, enum BattlerId foe, enum Move deny, enum Move attack)
++{
++    enum BattlerId hitter=helper^2, other=foe^2;
++    if (deny!=MOVE_FAKE_OUT || !SGTacticalFakeOut(helper,other,deny)
++        || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(helper,deny) || !SG161DropKOAvailable(hitter,attack)
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
++        || SGTacticalTrait(other,ABILITY_INDOMITABLE) || SGTacticalTrait(other,ABILITY_INNER_FOCUS)
++        || SGTacticalTrait(other,ABILITY_SHIELD_DUST) || SGTacticalTrait(helper,ABILITY_SHEER_FORCE)
++        || SGTacticalTrait(other,ABILITY_ROUGH_SKIN) || SGTacticalTrait(other,ABILITY_IRON_BARBS)
++        || SGTacticalTrait(other,ABILITY_STATIC) || SGTacticalTrait(other,ABILITY_FLAME_BODY)
++        || SGTacticalTrait(other,ABILITY_POISON_POINT) || SGTacticalTrait(other,ABILITY_EFFECT_SPORE)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++)
++            if (gBattleMons[b].items[i]!=ITEM_NONE
++                && !(IsOnPlayerSide(b) && i==0 && gBattleMons[b].items[i]==ITEM_LEFTOVERS)) return FALSE;
++    }
++    for (u32 f=1;f<4;f+=2)
++    {
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++            enum Move m=gBattleMons[f].moves[j]; known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    enum Type ht[3], ot[3]; GetBattlerTypes(helper,FALSE,ht);GetBattlerTypes(other,FALSE,ot);
++    u32 hit=SGTacticalDamageRange(helper,other,deny,ht,ot).low;
++    struct SGTacticalPlan p={attack,foe}, next={attack,other};
++    if (!SGTacticalTimelyCoverage(helper,other,deny,hit,TRUE)
++        || !SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(helper,foe,&p),FALSE)
++        || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE)) return FALSE;
++    bool32 enoughPP=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
++    if (!enoughPP) return FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[helper].moves[j];
++        if (!SGTacticalMovePPAvailable(helper,j) || m==deny || m==MOVE_LIFE_DEW) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m)) return FALSE;
++        for (u32 f=1;f<4;f+=2) if (SG144AlternateMayKO(helper,f,m,ht)) return FALSE;
++    }
++    bool32 rescue=FALSE;
++    bool32 dew=SG161DropKOAvailable(helper,MOVE_LIFE_DEW);
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v), o=SGTacticalReadThreat(other,v);
++        u32 full=SGTacticalPressure(v,vt), removed=max(t.physical,t.special), remaining=max(o.physical,o.special);
++        u32 hp=gBattleMons[v].hp, maxHP=gBattleMons[v].maxHP;
++        u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):SGTacticalAttackCost(v,other,deny,gBattleMons[other].hp);
++        if (!t.known || !o.known || full>=65535 || full<removed+remaining || full-removed-remaining+cost>=hp) return FALSE;
++        if (remaining && full-removed+cost >= min(maxHP,hp+(dew?maxHP/4:0))) rescue=TRUE;
++    }
++    return rescue;
++}
++
+ /* Patch163: prefer adequate self recovery over Life Dew only when the
+  * same timely partner KO leaves a known ordinary hit that Dew cannot
+  * cover, and the stronger heal preserves BOTH allies. No future healing
+@@ -9461,6 +9536,20 @@
+                         if (SG152DropKO(h,f,drop,attack,NULL))
+                         { bestSlot = mine; bestTarget = battler == h ? f ^ 2 : f; goto sg137_selected; }
+                     }
++    if (!screenFound && (forecast || prior))
++        for (u32 h=0;h<4;h+=2)
++            for (u32 f=1;f<4;f+=2)
++                for (u32 i=0;i<MAX_MON_MOVES;i++)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        enum Move deny=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                        u8 mine=battler==h?i:j;
++                        if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move!=(battler==h?attack:deny)
++                                || prior->target!=(battler==h?f:f^2)))) continue;
++                        if (SG166FakeKO(h,f,deny,attack))
++                        { bestSlot=mine; bestTarget=battler==h?f^2:f; goto sg137_selected; }
++                    }
+     /* An adequate self heal plus the real partner KO is preferable to
+      * a forecast-fatal quarter heal. Match the other actor's receipt. */
+     if (!screenFound && (forecast || prior))
