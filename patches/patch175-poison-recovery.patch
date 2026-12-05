@@ -1,0 +1,104 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8761,7 +8761,39 @@
+     return rescue;
+ }
+ 
+-/* Patch174: secondary burn survival through real timely recovery. */
++/* Patch175: read-only secondary residual forecast. Never call native
++ * CanSetNonVolatileStatus: it records abilities and changes battle state.
++ * Model a possible first tick only, never a guaranteed status or future KO. */
++static bool32 SG175ResidualEffect(enum MoveEffect e)
++{
++    return e==MOVE_EFFECT_BURN || e==MOVE_EFFECT_POISON;
++}
++static u32 SG175ResidualTick(enum BattlerId foe, enum BattlerId v, enum MoveEffect e, const enum Type vt[3])
++{
++    u32 hp=gBattleMons[v].maxHP;
++    if (SGTacticalTrait(v,ABILITY_MAGIC_GUARD) || SGTacticalTrait(v,ABILITY_SHIELD_DUST)
++        || SGTacticalTrait(v,ABILITY_PURIFYING_SALT)) return 0;
++    /* Preserve the verified burn forecast exactly. */
++    if (e==MOVE_EFFECT_BURN)
++    {
++        if (SGTacticalType(vt,TYPE_FIRE) || SGTacticalTrait(v,ABILITY_WATER_VEIL)
++            || SGTacticalTrait(v,ABILITY_WATER_BUBBLE) || SGTacticalTrait(v,ABILITY_THERMAL_EXCHANGE)) return 0;
++        u32 burn=max(1,hp/((GetConfig(B_BURN_DAMAGE)>=GEN_7 || GetConfig(B_BURN_DAMAGE)==GEN_1)?16:8));
++        return SGTacticalTrait(v,ABILITY_HEATPROOF)?max(1,burn/2):burn;
++    }
++    if (SGTacticalTrait(v,ABILITY_HAUNTED) || SGTacticalTrait(v,ABILITY_COMATOSE)
++        || (SGTacticalType(vt,TYPE_GRASS) && SGTacticalSideTrait(v,ABILITY_FLOWER_VEIL))) return 0;
++    if (e==MOVE_EFFECT_POISON)
++    {
++        if (SGTacticalTrait(v,ABILITY_IMMUNITY) || SGTacticalTrait(v,ABILITY_POISON_HEAL)
++            || SGTacticalSideTrait(v,ABILITY_PASTEL_VEIL)) return 0;
++        if (!SGTacticalTrait(foe,ABILITY_CORROSION) && (SGTacticalType(vt,TYPE_STEEL)
++            || SGTacticalType(vt,TYPE_POISON) || SGTacticalTrait(v,ABILITY_VALKYRIE))) return 0;
++        return max(1,hp/8);
++    }
++    return 0;
++}
++/* Patch174 recovery plan with additional native residual types. */
+ static bool32 SG174BurnHealKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
+ {
+     enum BattlerId hitter=setter^2, other=foe^2;
+@@ -8807,6 +8839,7 @@
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
+             || SG144AlternateMayKO(setter,foe,m,ht) || SG144AlternateMayKO(setter,other,m,ht)) return FALSE;
+     }
++    bool32 poisonContext=FALSE;
+     for (u32 f=1;f<4;f+=2)
+     {
+         bool32 known=FALSE;
+@@ -8820,11 +8853,16 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->self || e->moveEffect!=MOVE_EFFECT_BURN) return FALSE;
++                if (e->self || !SG175ResidualEffect(e->moveEffect)) return FALSE;
++                if (e->moveEffect==MOVE_EFFECT_POISON) poisonContext=TRUE;
+             }
+         }
+         if (!known) return FALSE;
+     }
++    if (poisonContext)
++        for (u32 b=0;b<4;b++)
++            if (SGTacticalTrait(b,ABILITY_SHIELDS_DOWN) || SGTacticalTrait(b,ABILITY_MOLD_BREAKER)
++                || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_TERAVOLT)) return FALSE;
+     bool32 rescue=FALSE;
+     enum Type ot[3];GetBattlerTypes(other,FALSE,ot);
+     for (u32 v=0;v<4;v+=2)
+@@ -8832,15 +8870,12 @@
+         enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
+         struct SGTacticalThreat t=SGTacticalReadThreat(foe,v),o=SGTacticalReadThreat(other,v);
+         u32 hp=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
++        /* New poison plans must not leave the stronger threat alive
++         * when the alternate timely knockout is already viable. */
++        if (poisonContext && remaining>removed) return FALSE;
+         u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         if (!t.known || !o.known || full>=65535 || full!=removed+remaining || remaining+cost>=healed) return FALSE;
+-        if (SGTacticalType(vt,TYPE_FIRE) || SGTacticalTrait(v,ABILITY_MAGIC_GUARD)
+-            || SGTacticalTrait(v,ABILITY_WATER_VEIL) || SGTacticalTrait(v,ABILITY_WATER_BUBBLE)
+-            || SGTacticalTrait(v,ABILITY_THERMAL_EXCHANGE) || SGTacticalTrait(v,ABILITY_PURIFYING_SALT)
+-            || SGTacticalTrait(v,ABILITY_SHIELD_DUST)) continue;
+-        u32 burn=max(1,gBattleMons[v].maxHP/((GetConfig(B_BURN_DAMAGE)>=GEN_7 || GetConfig(B_BURN_DAMAGE)==GEN_1)?16:8));
+-        if (SGTacticalTrait(v,ABILITY_HEATPROOF)) burn=max(1,burn/2);
+         for (u32 j=0;j<MAX_MON_MOVES;j++)
+         {
+             if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
+@@ -8850,11 +8885,13 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->moveEffect==MOVE_EFFECT_BURN && !e->self && !e->onlyIfTargetRaisedStats
++                if (SG175ResidualEffect(e->moveEffect) && !e->self && !e->onlyIfTargetRaisedStats
+                     && !e->onChargeTurnOnly && !e->preAttackEffect
+                     && (!e->chance || !SGTacticalTrait(other,ABILITY_SHEER_FORCE)))
+                 {
+-                    /* Model the first residual tick even if burn is probabilistic.
++                    u32 burn=SG175ResidualTick(other,v,e->moveEffect,vt);
++                    if (!burn) continue;
++                    /* Model the first residual tick even if status is probabilistic.
+                      * Require both allies to survive; no credit for later heals. */
+                     if (hit+cost+burn>=healed) return FALSE;
+                     if (hit+cost+burn>=hp && healed>hp)
