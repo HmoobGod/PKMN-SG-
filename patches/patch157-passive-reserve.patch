@@ -1,0 +1,27 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -22053,9 +22053,14 @@
+         if (slot == gBattlerPartyIndexes[0] || slot == gBattlerPartyIndexes[2]) continue;
+         struct Pokemon *mon = &gPlayerParty[slot];
+         u32 species = GetMonData(mon, MON_DATA_SPECIES), hp = GetMonData(mon, MON_DATA_HP);
++        u32 held = GetMonData(mon, MON_DATA_HELD_ITEM);
++        /* Patch157: passive Leftovers is compatible with the existing
++         * conservative reserve forecast. Do not credit healing in the
++         * entry cost, and do not admit a second/unknown held item. */
++        bool32 passiveReserve = held == ITEM_LEFTOVERS;
+         if (!species || species >= NUM_SPECIES || GetMonData(mon, MON_DATA_IS_EGG) || !hp
+             || hp < GetMonData(mon, MON_DATA_MAX_HP) / 5 || GetMonData(mon, MON_DATA_STATUS)
+-            || GetMonData(mon, MON_DATA_HELD_ITEM) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
++            || (held != ITEM_NONE && !passiveReserve) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
+         enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
+         u32 cost = 0, ko = 0, effective = 0; bool32 viable = TRUE;
+         if (!SG135EntryCost(mon, types, &cost) || cost >= hp) continue;
+@@ -22097,7 +22102,7 @@
+                     u32 estimate = SG131ReserveHit(mon, types, foe, m);
+                     /* For the newly admitted non-Steel escape path, do not
+                      * call a blocked/unsupported super-effective move an answer. */
+-                    if (mod >= UQ_4_12(2.0) && (!magnetNonSteel || estimate)) answer = TRUE;
++                    if (mod >= UQ_4_12(2.0) && ((!magnetNonSteel && !passiveReserve) || estimate)) answer = TRUE;
+                     if (mod >= UQ_4_12(1.0) && estimate >= (gBattleMons[foe].hp + 3) / 4) answer = TRUE;
+                     if (estimate > hit && (mod >= UQ_4_12(2.0) || estimate >= (gBattleMons[foe].hp + 3) / 4)) hit = estimate;
+                 }
