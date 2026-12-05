@@ -1,0 +1,140 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8381,6 +8381,109 @@
+     return TRUE;
+ }
+ 
++/* Patch163: prefer adequate self recovery over Life Dew only when the
++ * same timely partner KO leaves a known ordinary hit that Dew cannot
++ * cover, and the stronger heal preserves BOTH allies. No future healing
++ * or critical-hit immunity is assumed. The actual partner receipt and
++ * current native move admission are still required by the caller. */
++static u32 SG163RecoveryKO(enum BattlerId healer, enum BattlerId foe, enum Move heal, enum Move attack)
++{
++    enum BattlerId hitter = healer ^ 2, other = foe ^ 2;
++    if (heal <= MOVE_NONE || heal >= MOVES_COUNT || attack <= MOVE_NONE || attack >= MOVES_COUNT
++        || !SGTacticalSelfHeal(heal) || heal == MOVE_ROOST
++        || GetMoveTarget(heal) != TARGET_USER || GetBattlerMoveTargetType(healer, heal) != TARGET_USER
++        || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || SGDoubleLiveMask() != 15
++        || !IsOnPlayerSide(healer) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(healer, heal) || !SG161DropKOAvailable(healer, MOVE_LIFE_DEW)
++        || !SG161DropKOAvailable(hitter, attack) || !SGTacticalAllyHealSafe(healer, hitter)
++        || gBattleMons[healer].volatiles.healBlock || gBattleMons[hitter].volatiles.healBlock
++        || GetMoveEffect(attack) != EFFECT_HIT || GetMoveTarget(attack) != TARGET_SELECTED
++        || GetMoveStrikeCount(attack) > 1 || !SG133StableActiveType(hitter, attack)
++        || SG143Trait(foe, ABILITY_VICTORY_STAR) || SG143Trait(foe, ABILITY_TRUESHOT_AURA)) return 0;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
++            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return 0;
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE
++                && !(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return 0;
++    }
++    struct SGTacticalPlan p = {attack, foe};
++    if (!SGTacticalTimelyCoverage(hitter, foe, attack, SGTacticalPartnerHit(healer, foe, &p), FALSE)
++        || SG143Accuracy(hitter, foe, attack) != 100) return 0;
++    for (u32 f = 1; f < 4; f += 2)
++    {
++        bool32 known = FALSE;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f, j)) continue;
++            enum Move m = gBattleMons[f].moves[j]; known = TRUE;
++            if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++                || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(f, m)
++                || MoveIgnoresTargetAbility(m) || SGTacticalRecoveryEarly(healer, f, heal, m)) return 0;
++        }
++        if (!known) return 0;
++    }
++    enum Type ht[3]; GetBattlerTypes(healer, FALSE, ht);
++    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++    {
++        enum Move m = gBattleMons[healer].moves[j];
++        if (!SGTacticalMovePPAvailable(healer, j) || m == MOVE_LIFE_DEW || SGTacticalSelfHeal(m)) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++            || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(healer, m)) return 0;
++        /* As for a screen plan, omitted positive attack traits must not
++         * turn a viable direct knockout into an unnecessary heal. */
++        if (SGTacticalTrait(healer, ABILITY_TOUGH_CLAWS) || SGTacticalTrait(healer, ABILITY_STRONG_JAW)
++            || SGTacticalTrait(healer, ABILITY_SHARPNESS) || SGTacticalTrait(healer, ABILITY_IRON_FIST)
++            || SGTacticalTrait(healer, ABILITY_MEGA_LAUNCHER) || SGTacticalTrait(healer, ABILITY_WATER_BUBBLE)
++            || SGTacticalTrait(healer, ABILITY_TRANSISTOR) || SGTacticalTrait(healer, ABILITY_HUGE_POWER)
++            || SGTacticalTrait(healer, ABILITY_PURE_POWER) || SGTacticalTrait(healer, ABILITY_HUSTLE)
++            || SGTacticalTrait(healer, ABILITY_TINTED_LENS) || SGTacticalTrait(healer, ABILITY_NEUROFORCE)
++            || SGTacticalTrait(healer, ABILITY_LIKE_A_DRAGON)) return 0;
++        for (u32 f = 1; f < 4; f += 2) if (SG144AlternateMayKO(healer, f, m, ht)) return 0;
++    }
++    u32 margin = 10000, beforeWorst = 0, afterWorst = 0;
++    for (u32 v = 0; v < 4; v += 2)
++    {
++        enum Type vt[3]; GetBattlerTypes(v, FALSE, vt);
++        u32 hp = gBattleMons[v].hp, maxHP = gBattleMons[v].maxHP, full = SGTacticalPressure(v, vt);
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe, v), o = SGTacticalReadThreat(other, v);
++        u32 removed = max(t.physical,t.special), remaining = max(o.physical,o.special);
++        u32 cost = v == hitter ? SGTacticalAttackCost(v, foe, attack, gBattleMons[foe].hp) : 0;
++        if (!t.known || !o.known || full >= 65535 || full < removed + remaining || cost >= hp) return 0;
++        u32 pressure = full - removed + cost;
++        u32 healed = v == healer ? min(maxHP, hp + SGTacticalHealAmount(v, heal)) : hp;
++        if (pressure >= healed) return 0;
++        if (v == healer && (pressure < min(maxHP, hp + maxHP / 4) || healed <= hp)) return 0;
++        margin = min(margin, (healed - pressure) * 10000 / maxHP);
++        /* Rank risk across both possible targets, not an assumed enemy
++         * targeting distribution. Preserve critical branches. */
++        u32 fixed = pressure - remaining, dew = min(maxHP, hp + maxHP / 4);
++        if (fixed >= healed || fixed >= dew) return 0;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(other, j)) continue;
++            enum Move m = gBattleMons[other].moves[j];
++            struct SG143Odds odds = SG143CritOdds(other, v, m);
++            if (!odds.denominator || odds.denominator > 256 || odds.numerator > odds.denominator
++                || !SGTacticalMovePower(other, v, m)) return 0;
++            u32 acc = SG143Accuracy(other, v, m);
++            u32 before = SG144RiskUnits(SG143ScreenKOWeight(other,v,m,dew-fixed,FALSE,odds,acc),odds);
++            u32 after = SG144RiskUnits(SG143ScreenKOWeight(other,v,m,healed-fixed,FALSE,odds,acc),odds);
++            beforeWorst = max(beforeWorst, before); afterWorst = max(afterWorst, after);
++        }
++    }
++    if (afterWorst >= beforeWorst || afterWorst > 5000) return 0;
++    return 1 + (10000 - afterWorst) * 10001 + margin;
++}
++
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -9258,6 +9361,27 @@
+                         if (SG152DropKO(h,f,drop,attack,NULL))
+                         { bestSlot = mine; bestTarget = battler == h ? f ^ 2 : f; goto sg137_selected; }
+                     }
++    /* An adequate self heal plus the real partner KO is preferable to
++     * a forecast-fatal quarter heal. Match the other actor's receipt. */
++    if (!screenFound && (forecast || prior))
++    {
++        u32 bestRecovery = 0;
++        for (u32 h = 0; h < 4; h += 2)
++            for (u32 f = 1; f < 4; f += 2)
++                for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                    {
++                        enum Move heal = gBattleMons[h].moves[i], attack = gBattleMons[h ^ 2].moves[j];
++                        u8 mine = battler == h ? i : j;
++                        if ((r->unusableMask & (1u << mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move != (battler == h ? attack : heal)
++                                || prior->target != (battler == h ? f : h)))) continue;
++                        u32 score = SG163RecoveryKO(h, f, heal, attack);
++                        if (score > bestRecovery)
++                        { bestRecovery = score; bestSlot = mine; bestTarget = battler == h ? h : f; }
++                    }
++        if (bestRecovery) goto sg137_selected;
++    }
+     /* Only after existing proven support plans: a narrowly scoped two-hit
+      * rescue, with actual matching first receipt on the second selection. */
+     if (!screenFound && (forecast || prior))
