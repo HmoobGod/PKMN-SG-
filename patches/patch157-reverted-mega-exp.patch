@@ -78,6 +78,7 @@
  {
      switch (id)
 @@ -2356,9 +2358,11 @@
+             && gBattleScripting.battler == gBattlerFainted
              && gBattleCommunication[MSG_DISPLAY] == 1;
      case STRINGID_PKMNGAINEDEXP:
 +        if (SG157RevertedMegaExp(battler, id)) return TRUE;
