@@ -1,0 +1,82 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -5099,15 +5099,15 @@
+     return FALSE;
+ }
+ 
+-static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
+-                             const enum Type types[3], u32 bestDamage)
++static u32 SGTacticalControlMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                             const enum Type types[3], u32 bestDamage, bool32 allowRepeat)
+ {
+     /* In singles retain the existing attack-follow-up gate. In doubles a
+      * dedicated support user may instead enable a viable partner attack. */
+     bool32 teamSupport = !bestDamage && move != MOVE_NONE && move < MOVES_COUNT && IsBattleMoveStatus(move)
+         && SGTacticalTeamFollowup(battler, foe) && SGTacticalSupportReady(battler, move);
+     if ((!bestDamage && !teamSupport) || bestDamage >= gBattleMons[foe].hp
+-        || gLastMoves[battler] == move || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
++        || (!allowRepeat && gLastMoves[battler] == move) || GetBattlerMoveTargetType(battler, move) != TARGET_SELECTED
+         || GetMoveTarget(move) != TARGET_SELECTED || !IsBattleMoveStatus(move)
+         || !SGTacticalReachable(battler, foe, move)
+         || SGTacticalStatusBlocked(foe, move, types)
+@@ -5319,6 +5319,12 @@
+         if (value > 100) value = 100;
+     }
+     return SGTacticalCommittedBonus(battler, foe, move, value) * SGTacticalAccuracy(battler, foe, move);
++}
++
++static u32 SGTacticalControl(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                             const enum Type types[3], u32 bestDamage)
++{
++    return SGTacticalControlMode(battler, foe, move, types, bestDamage, FALSE);
+ }
+ 
+ static bool32 SGTacticalFakeOut(enum BattlerId battler, enum BattlerId foe, enum Move move)
+@@ -8244,6 +8250,23 @@
+     }
+     return TRUE;
+ }
++/* Patch161: allow a legal repeated move in a later-turn cooperative
++ * forecast. CheckMoveLimitations updates a scratch battler; restore it. */
++static bool32 SG161DropKOAvailable(enum BattlerId actor, enum Move move)
++{
++    if (!gBattleTurnCounter) return SGTacticalComboAvailable(actor, move);
++    if (move <= MOVE_NONE || move >= MOVES_COUNT || !IsBattlerAlive(actor)
++        || GetActiveGimmick(actor) != GIMMICK_NONE || gBattleMons[actor].volatiles.multipleTurns
++        || gBattleMons[actor].volatiles.rechargeTimer || !SGTacticalSupportReady(actor, move)) return FALSE;
++    enum BattlerId saved = gPotentialItemEffectBattler;
++    u32 unusable = CheckMoveLimitations(actor, 0, MOVE_LIMITATIONS_ALL);
++    gPotentialItemEffectBattler = saved;
++    for (u32 i = 0; i < MAX_MON_MOVES; i++)
++        if (gBattleMons[actor].moves[i] == move && !(unusable & (1u << i))
++            && SGTacticalMovePPAvailable(actor, i)) return TRUE;
++    return FALSE;
++}
++
+ static bool32 SG152DropKO(enum BattlerId setter, enum BattlerId foe, enum Move drop, enum Move attack, u32 *risk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+@@ -8253,12 +8276,12 @@
+     /* Patch158: reuse the exact same ordinary and conditional risk bounds
+      * for a single-category Special Attack drop; never credit both categories. */
+     bool32 physical = a != 0;
+-    if (physical == (sp != 0) || gBattleTurnCounter || SGDoubleLiveMask() != 15 || gBattlersCount != 4
++    if (physical == (sp != 0) || SGDoubleLiveMask() != 15 || gBattlersCount != 4
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
+         /* Patch159: a healthy owned reserve does not invalidate immediate
+          * survival of the two active allies. Enemy replacement remains excluded. */
+         || gSideStatuses[0] || gSideStatuses[1] || CountUsablePartyMons(1)
+-        || !SGTacticalComboAvailable(setter, drop) || !SGTacticalComboAvailable(hitter, attack)
++        || !SG161DropKOAvailable(setter, drop) || !SG161DropKOAvailable(hitter, attack)
+         || GetMoveEffect(attack) != EFFECT_HIT || GetMoveTarget(attack) != TARGET_SELECTED
+         || GetMoveStrikeCount(attack) > 1 || !SG133StableActiveType(hitter, attack)
+         || GetBattlerMoveTargetType(setter, drop) != TARGET_SELECTED) return FALSE;
+@@ -8277,7 +8300,7 @@
+                 && !(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return FALSE;
+     }
+     enum Type types[3]; GetBattlerTypes(other, FALSE, types);
+-    if (!SGTacticalControl(setter, other, drop, types, 0)
++    if (!SGTacticalControlMode(setter, other, drop, types, 0, gBattleTurnCounter != 0)
+         || SGTacticalRedirectRisk(setter, other, drop)) return FALSE;
+     struct SGTacticalPlan p = {attack, foe};
+     if (!SGTacticalTimelyCoverage(hitter, foe, attack, SGTacticalPartnerHit(setter, foe, &p), FALSE)
