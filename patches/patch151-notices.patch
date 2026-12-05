@@ -1,0 +1,114 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2599,6 +2599,36 @@
+         && buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_PKMNGREWTOLV;
+ }
+ 
++/* Successful native learn only: level receipt is retained after beforeLvlUp advances. */
++bool32 SG151MixedLearnScope(bool32 printer)
++{
++    extern const u8 BattleScript_LearnedNewMove[], BattleScript_LevelUpLearnMoves[], BattleScript_TryLearnMoveLoop[];
++    enum BattlerId foe = gBattlerFainted;
++    if (!SG148MixedRecoilContext(foe, TRUE)
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattleScripting.getexpState != 5 || gBattleScripting.drawlvlupboxState != 10
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
++        || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
++        || !gBattleStruct->battlerState[foe].fainted
++        || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe]))) return FALSE;
++    enum BattlerId absent = gBattleMons[0].hp == 0 ? 0 : 2;
++    u32 slot = gBattleStruct->expGetterMonId;
++    if (slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
++        || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
++        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[absent]
++        || !(gLeveledUpInBattle & (1u << slot))) return FALSE;
++    enum BattlerId recipient = (gBattlerPartyIndexes[2] == slot && !(gAbsentBattlerFlags & 4))
++        ? 2 : (!(gAbsentBattlerFlags & 1) ? 0 : 2);
++    if (gBattleStruct->expGetterBattlerId != recipient || !IsValidForBattle(&gPlayerParty[slot])) return FALSE;
++    if (!printer)
++        return gBattleControllerExecFlags == 0
++            && (gBattlescriptCurrInstr == BattleScript_LevelUpLearnMoves || gBattlescriptCurrInstr == BattleScript_TryLearnMoveLoop);
++    const u8 *buffer = gBattleResources->bufferA[foe];
++    return gBattlescriptCurrInstr == BattleScript_LearnedNewMove + 7
++        && gBattleControllerExecFlags == (1u << foe) && gBattleCommunication[MSG_DISPLAY] == 1
++        && buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_PKMNLEARNEDMOVE;
++}
++
+ /* Patch59: a surviving owned attacker can finish an opposing mon in
+  * the same action turn after its teammate fainted and became absent.
+  * This witness is only the exact nonchoice faint printer, never a
+@@ -3112,6 +3142,24 @@
+         && gBattleMons[1].hp == 0 && gBattlerFainted == 1;
+ }
+ 
++/* Admit only the exact native wild enemy Explosion faint return. */
++bool32 SG151WildExplosionFaint(void)
++{
++    extern const u8 BattleScript_SGOwnedFaintNotice[], BattleScript_FaintAttackerForExplosion[];
++    if (!SGReconstructionNonChoiceScope(FALSE) || SGReconstructionTrainerBattle()
++        || gBattlerAttacker != 1 || gBattlerFainted != 1 || gBattleScripting.battler != 1
++        || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT || !IsExplosionMove(gCurrentMove)
++        || !InBattleRunningActions() || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++        || gBattleControllerExecFlags != 2 || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
++        return FALSE;
++    const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
++    if (stack == NULL || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)
++        || stack->ptr[stack->size - 1] != BattleScript_FaintAttackerForExplosion + 7) return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[1];
++    return buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
+ static bool32 SGReconstructionSameContext(enum BattlerId battler)
+ {
+     return SGReconstructionScope(battler)
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -2316,6 +2316,9 @@
+             && gBattlescriptCurrInstr == BattleScript_LevelUp + 6
+             && gBattleCommunication[MSG_DISPLAY] == 1
+             && SGReconstructionDoubleExpNotice(5);
++    case STRINGID_PKMNLEARNEDMOVE:
++        return (battler == 1 || battler == 3) && battler == gBattlerAttacker
++            && SGReconstructionNativeLearnedNotice();
+     case STRINGID_SWITCHINMON:
+         return gBattleCommunication[MSG_DISPLAY] == 1
+             && (gBattlescriptCurrInstr == BattleScript_SGDoubleReplacementNotice
+@@ -2372,8 +2375,12 @@
+     enum BattlerId printerBattler;
+     if (gBattleControllerExecFlags == 1u)
+         printerBattler = 0;
+-    else if (trainer && gBattleControllerExecFlags == 2u)
++    else if (gBattleControllerExecFlags == 2u)
++    {
++        extern bool32 SG151WildExplosionFaint(void);
++        if (!trainer && !SG151WildExplosionFaint()) return FALSE;
+         printerBattler = 1;
++    }
+     else
+         return FALSE;
+     if (gBattlerControllerFuncs[printerBattler] != Controller_WaitForString
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -6576,8 +6576,11 @@
+ /* Native success only: the full-moveset choice path never arms this flag. */
+ static EWRAM_DATA bool8 sSGNativeLearnedNotice = FALSE;
+ 
++extern bool32 SG151MixedLearnScope(bool32 printer);
++
+ bool32 SGReconstructionNativeLearnedNotice(void)
+ {
++    if (sSGNativeLearnedNotice && SG151MixedLearnScope(TRUE)) return TRUE;
+     return SG_RECONSTRUCTION_NONCHOICE_ENABLED && sSGNativeLearnedNotice
+         && SGReconstructionNonChoiceScope(FALSE) && gBattleScripting.getexpState == 5
+         && gBattleScripting.drawlvlupboxState == 10
+@@ -6685,6 +6688,9 @@
+             && learnMove > MOVE_NONE && learnMove < MOVES_COUNT
+             && SGReconstructionExpNoticeRecipient(5) && !gBattleMons[0].volatiles.transformed)
+             sSGNativeLearnedNotice = TRUE;
++        if (learnMove > MOVE_NONE && learnMove < MOVES_COUNT && SG151MixedLearnScope(FALSE)
++            && !gBattleMons[0].volatiles.transformed && !gBattleMons[2].volatiles.transformed)
++            sSGNativeLearnedNotice = TRUE;
+         gBattlescriptCurrInstr = cmd->learnedMovePtr;
+     }
+ }
