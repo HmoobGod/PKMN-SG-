@@ -1,0 +1,163 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2395,6 +2395,36 @@
+     return SGDoubleNoticeContextInternal(FALSE);
+ }
+ 
++/* Patch168: only the native action-failure notice of an enemy just
++ * Disabled by a same-turn owned Auto receipt. Never the selection script. */
++bool32 SG168EnemyDisableNotice(enum BattlerId printer)
++{
++    enum BattlerId foe = gBattlerAttacker;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
++        || (foe != 1 && foe != 3) || printer != foe || !IsBattlerAlive(foe)
++        || !IsBattlerAlive(0) || !IsBattlerAlive(2)
++        || (gAbsentBattlerFlags & 5) || (gAbsentBattlerFlags & (1u << foe))
++        || sSGDoubleNotice.planLiveMask[0] != 15 || sSGDoubleNotice.planLiveMask[1] != 15
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || !InBattleRunningActions() || gBattlescriptCurrInstr != BattleScript_MoveUsedIsDisabled + 3
++        || gBattleControllerExecFlags != (1u << foe) || gBattleCommunication[MSG_DISPLAY] != 1
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys
++        || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT || gCurrentMove != gChosenMove
++        || gBattleMons[foe].volatiles.disabledMove != gCurrentMove || !gBattleMons[foe].volatiles.disableTimer)
++        return FALSE;
++    for (u32 i = 0; i < 4; i++)
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]]))) return FALSE;
++    for (u32 i = 0; i < 2; i++)
++        if (sSGDoubleNotice.move[i] == MOVE_DISABLE && sSGDoubleNotice.target[i] == foe)
++            return TRUE;
++    return FALSE;
++}
++
+ /* Patch157: faint processing reverts an opponent Mega before GiveExp,
+  * but native activeGimmick remains recorded on the party slot. Only the
+  * exact zero-reward EXP printer may use that post-faint identity. */
+@@ -8498,6 +8528,94 @@
+     return rescue;
+ }
+ 
++/* Patch168: late-turn denial plus a distinct timely KO. Retain the worst
++ * legal alternative attack after Disable (or the actual last attack after
++ * Encore); reserve twice its ordinary damage for conditional critical risk.
++ * No future status duration or chosen enemy action is assumed. */
++static bool32 SG168DenialKO(enum BattlerId helper, enum BattlerId foe, enum Move deny, enum Move attack)
++{
++    enum BattlerId hitter=helper^2, other=foe^2;
++    if (!gBattleTurnCounter || (deny!=MOVE_DISABLE && deny!=MOVE_ENCORE)
++        || !SGTacticalDenial(helper,other,deny)
++        || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(helper,deny) || !SG161DropKOAvailable(hitter,attack)
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
++        || SGTacticalAccuracy(helper,other,deny)!=100 || SGTacticalRedirectRisk(helper,other,deny)
++        || !SGTacticalBeforeThreats(helper,other,deny) || GetMoveTarget(deny)!=TARGET_SELECTED
++        || GetBattlerMoveTargetType(helper,deny)!=TARGET_SELECTED) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++)
++            if (gBattleMons[b].items[i]!=ITEM_NONE
++                && !(IsOnPlayerSide(b) && i==0 && gBattleMons[b].items[i]==ITEM_LEFTOVERS)) return FALSE;
++    }
++    for (u32 f=1;f<4;f+=2)
++    {
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++            enum Move m=gBattleMons[f].moves[j]; known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    enum Type ht[3], ot[3]; GetBattlerTypes(helper,FALSE,ht);GetBattlerTypes(other,FALSE,ot);
++    if (SGTacticalStatusBlocked(other,deny,ot) || !SGTacticalReachable(helper,other,deny)) return FALSE;
++    enum Move last=gLastMoves[other];
++    if (last==MOVE_NONE || last>=MOVES_COUNT || IsBattleMoveStatus(last)) return FALSE;
++    struct SGTacticalPlan p={attack,foe}, next={attack,other};
++    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(helper,foe,&p),FALSE)) return FALSE;
++    bool32 enoughPP=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
++    if (!enoughPP) return FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[helper].moves[j];
++        if (!SGTacticalMovePPAvailable(helper,j) || m==deny || m==MOVE_LIFE_DEW) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m)) return FALSE;
++        /* A helper KO of the same already-covered foe is not a lost KO.
++         * Veto when it could instead remove the remaining threat, or a
++         * swapped direct pair could remove both foes this turn. */
++        if (SG144AlternateMayKO(helper,other,m,ht)
++            || (SG144AlternateMayKO(helper,foe,m,ht)
++                && SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE))) return FALSE;
++    }
++    bool32 rescue=FALSE;
++    bool32 dew=SG161DropKOAvailable(helper,MOVE_LIFE_DEW);
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v), o=SGTacticalReadThreat(other,v);
++        u32 full=SGTacticalPressure(v,vt), removed=max(t.physical,t.special), remaining=max(o.physical,o.special);
++        u32 hp=gBattleMons[v].hp, maxHP=gBattleMons[v].maxHP;
++        u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
++        u32 after=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            enum Move m=gBattleMons[other].moves[j];
++            if (!SGTacticalEnemyMoveAvailable(other,j) || (deny==MOVE_DISABLE ? m==last : m!=last)) continue;
++            u32 hit=SGTacticalDamage(other,v,m,ot,vt);
++            if (hit>after) after=hit;
++        }
++        if (!t.known || !o.known || full>=65535 || full<removed+remaining || full-removed-remaining+cost+after*2>=hp) return FALSE;
++        if (after<remaining && full-removed+cost >= min(maxHP,hp+(dew?maxHP/4:0))) rescue=TRUE;
++    }
++    return rescue;
++}
++
+ /* Patch163: prefer adequate self recovery over Life Dew only when the
+  * same timely partner KO leaves a known ordinary hit that Dew cannot
+  * cover, and the stronger heal preserves BOTH allies. No future healing
+@@ -9586,7 +9704,7 @@
+                         if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:deny)
+                                 || prior->target!=(battler==h?f:f^2)))) continue;
+-                        if (SG166FakeKO(h,f,deny,attack))
++                        if (SG166FakeKO(h,f,deny,attack) || SG168DenialKO(h,f,deny,attack))
+                         { bestSlot=mine; bestTarget=battler==h?f^2:f; goto sg137_selected; }
+                     }
+     /* An adequate self heal plus the real partner KO is preferable to
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -2329,6 +2329,8 @@
+ 
+ extern bool32 SG157RevertedMegaExp(enum BattlerId printer, u16 id);
+ 
++extern bool32 SG168EnemyDisableNotice(enum BattlerId printer);
++
+ static bool32 SGDoubleNonChoicePrinter(enum BattlerId battler, u16 id)
+ {
+     switch (id)
+@@ -2340,6 +2342,8 @@
+ #endif
+     case STRINGID_ABILITYWEAKENEDSURROUNDINGMONSSPDEF:
+         return SG156BeadsReplacement(battler);
++    case STRINGID_PKMNMOVEISDISABLED:
++        return SG168EnemyDisableNotice(battler);
+     case STRINGID_CURSEDBODYDISABLED:
+         return SGReconstructionMixedCursedBodyScope(battler);
+     case STRINGID_BATTLERFAINTED:
