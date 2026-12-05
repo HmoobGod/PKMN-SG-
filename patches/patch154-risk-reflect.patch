@@ -1,0 +1,117 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8021,7 +8021,7 @@
+ /* Joint barrier + timely KO: neither action alone provides the modeled
+  * ordinary-hit survival crossover. Do not credit critical-hit protection.
+  * Keep all unremoved foe pressure and all attack self-costs. */
+-static bool32 SG142ScreenKO(enum BattlerId setter, enum BattlerId foe, enum Move screen, enum Move attack)
++static bool32 SG142ScreenKO(enum BattlerId setter, enum BattlerId foe, enum Move screen, enum Move attack, u32 *borderlineRisk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     bool32 physical = screen == MOVE_REFLECT;
+@@ -8035,6 +8035,10 @@
+         || attack <= MOVE_NONE || attack >= MOVES_COUNT || GetMoveEffect(attack) != EFFECT_HIT
+         || GetMoveTarget(attack) != TARGET_SELECTED || GetMoveStrikeCount(attack) > 1
+         || !SG133StableActiveType(hitter, attack) || !SGTacticalComboAvailable(hitter, attack)) return FALSE;
++    /* Patch154: borderline physical Reflect only. Keep the prior screen
++     * admission untouched when no risk output is requested. */
++    if (borderlineRisk && (!physical || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA))) return FALSE;
+     for (u32 b = 0; b < 4; b++)
+     {
+         if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
+@@ -8068,7 +8072,8 @@
+             enum Move m = gBattleMons[f].moves[j]; known = TRUE;
+             if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+                 || !SG133StableActiveType(f, m) || MoveIgnoresTargetAbility(m)
+-                || GetMoveStrikeCount(m) > 1 || SGTacticalRecoveryEarly(setter, f, screen, m)) return FALSE;
++                || GetMoveStrikeCount(m) > 1 || (borderlineRisk && !IsBattleMovePhysical(m))
++                || SGTacticalRecoveryEarly(setter, f, screen, m)) return FALSE;
+         }
+         if (!known) return FALSE;
+     }
+@@ -8100,7 +8105,8 @@
+         for (u32 f = 1; f < 4; f += 2)
+             if (SG144AlternateMayKO(setter, f, m, st)) return FALSE;
+     }
+-    bool32 rescue = FALSE;
++    bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = borderlineRisk != NULL;
++    u32 beforeWorst=0, afterWorst=0, afterBest=10000, gain=0;
+     for (u32 v = 0; v < 4; v += 2)
+     {
+         enum Type vt[3]; GetBattlerTypes(v, FALSE, vt);
+@@ -8114,11 +8120,40 @@
+                                : max(o.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), o.special) + 1);
+         u32 reducedRemoved = physical ? max(t.special, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.physical) + 1)
+                                       : max(t.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.special) + 1);
+-        if (fixed + reduced + cost >= hp) return FALSE;
++        if (fixed + reduced + cost >= hp)
++        {
++            if (!borderlineRisk) return FALSE;
++            ordinarySafe=FALSE;
++        }
+         if (fixed + remaining + cost >= hp && fixed + reduced + reducedRemoved >= hp
+             && SG143ScreenReducesRisk(other, v, physical, hp - fixed - cost)) rescue = TRUE;
+-    }
+-    return rescue;
++        if (riskValid)
++        {
++            if (fixed + cost >= hp) return FALSE;
++            u32 before=0,after=0;
++            for (u32 j=0; j<MAX_MON_MOVES; j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++                enum Move m=gBattleMons[other].moves[j];
++                struct SG143Odds odds=SG143CritOdds(other,v,m);
++                u32 acc=SG143Accuracy(other,v,m),h=hp-fixed-cost;
++                if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator
++                    || !SGTacticalMovePower(other,v,m)) return FALSE;
++                u32 x=SG144RiskUnits(SG143ScreenKOWeight(other,v,m,h,FALSE,odds,acc),odds);
++                u32 y=SG144RiskUnits(SG143ScreenKOWeight(other,v,m,h,TRUE,odds,acc),odds);
++                if (y>x) return FALSE;
++                before=max(before,x);after=max(after,y);
++            }
++            beforeWorst=max(beforeWorst,before);afterWorst=max(afterWorst,after);
++            afterBest=min(afterBest,after);gain=max(gain,before-after);
++        }
++    }
++    if (!borderlineRisk) return rescue;
++    /* Same risk bounds as Patch153. No benefit to the critical branch,
++     * no assumed target frequencies, no guarantee of actual damage. */
++    if (ordinarySafe || !rescue || !riskValid || beforeWorst<7500 || afterWorst>5000 || gain<2500) return FALSE;
++    *borderlineRisk=afterWorst*10001+afterBest;
++    return TRUE;
+ }
+ /* Patch152: complementary attack suppression and timely partner KO.
+  * The ordinary full-focus bound is retained for both allies; only the
+@@ -9096,7 +9131,7 @@
+                             if (screen != screens[k] || (r->unusableMask & (1u << mine)) || !info->currentPp[mine]
+                                 || (prior && (prior->move != (battler == h ? attack : screen)
+                                     || prior->target != (battler == h ? f : h)))) continue;
+-                            if (SG142ScreenKO(h, f, screen, attack))
++                            if (SG142ScreenKO(h, f, screen, attack, NULL))
+                             {
+                                 u32 risk = SG144ScreenPlanRisk(h, f, screen, attack);
+                                 if (!screenFound || risk < screenRisk)
+@@ -9155,6 +9190,21 @@
+                             if (SG152DropKO(h,f,drop,attack,&risk) && risk<bestRisk)
+                             { bestRisk=risk; bestSlot=mine; bestTarget=battler==h?f^2:f; }
+                         }
++            if (bestRisk==100020001)
++                for (u32 h=0; h<4; h+=2)
++                    for (u32 f=1; f<4; f+=2)
++                        for (u32 i=0; i<MAX_MON_MOVES; i++)
++                            for (u32 j=0; j<MAX_MON_MOVES; j++)
++                            {
++                                enum Move screen=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                                u8 mine=battler==h?i:j;
++                                if (screen!=MOVE_REFLECT || (r->unusableMask & (1u<<mine)) || !info->currentPp[mine]
++                                    || (prior && (prior->move != (battler==h?attack:screen)
++                                        || prior->target != (battler==h?f:h)))) continue;
++                                u32 risk;
++                                if (SG142ScreenKO(h,f,screen,attack,&risk) && risk<bestRisk)
++                                { bestRisk=risk;bestSlot=mine;bestTarget=battler==h?h:f; }
++                            }
+         }
+     }
+ sg137_selected:;
