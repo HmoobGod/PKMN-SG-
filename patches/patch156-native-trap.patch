@@ -1,0 +1,117 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -21960,12 +21960,19 @@
+         || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
+     enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
+     u32 lethal = 0;
++    bool32 magnetNonSteel = FALSE;
+     for (enum BattlerId foe = 1; foe < 4; foe += 2)
+     {
+         if (!IsBattlerAlive(foe)) continue;
+         if (SGTacticalTrait(foe, ABILITY_SHADOW_TAG) || SGTacticalTrait(foe, ABILITY_ARENA_TRAP)
+-            || SGTacticalTrait(foe, ABILITY_MAGNET_PULL) || gBattleMons[foe].status1
++            /* Native Magnet Pull only traps Steel targets. Keep the
++             * conservative Shadow Tag and Arena Trap vetoes unchanged. */
++            || (SGTacticalTrait(foe, ABILITY_MAGNET_PULL)
++                && (IS_BATTLER_OF_TYPE(actor, TYPE_STEEL)
++                    || own[0] == TYPE_STEEL || own[1] == TYPE_STEEL || own[2] == TYPE_STEEL))
++            || gBattleMons[foe].status1
+             || GetActiveGimmick(foe) != GIMMICK_NONE) return PARTY_SIZE;
++        if (SGTacticalTrait(foe, ABILITY_MAGNET_PULL)) magnetNonSteel = TRUE;
+         enum Type ft[3]; GetBattlerTypes(foe, FALSE, ft);
+         bool32 known = FALSE;
+         for (u32 i = 0; i < MAX_MON_MOVES; i++)
+@@ -22087,8 +22094,10 @@
+                     uq4_12_t mod = SGTacticalTypeModifier(GetMoveType(m), ft);
+                     /* Keep the old defensive escape fallback, but admit an
+                      * effective neutral attack with meaningful low-roll damage. */
+-                    if (mod >= UQ_4_12(2.0)) answer = TRUE;
+                     u32 estimate = SG131ReserveHit(mon, types, foe, m);
++                    /* For the newly admitted non-Steel escape path, do not
++                     * call a blocked/unsupported super-effective move an answer. */
++                    if (mod >= UQ_4_12(2.0) && (!magnetNonSteel || estimate)) answer = TRUE;
+                     if (mod >= UQ_4_12(1.0) && estimate >= (gBattleMons[foe].hp + 3) / 4) answer = TRUE;
+                     if (estimate > hit && (mod >= UQ_4_12(2.0) || estimate >= (gBattleMons[foe].hp + 3) / 4)) hit = estimate;
+                 }
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -31,6 +31,7 @@
+ #include "util.h"
+ #include "wild_encounter.h"
+ #include "constants/abilities.h"
++#include "constants/battle_switch_in.h"
+ #include "constants/item_effects.h"
+ #include "constants/songs.h"
+ #include "test/battle.h"
+@@ -2270,6 +2271,62 @@
+ 
+ extern bool32 SGReconstructionMixedCursedBodyScope(enum BattlerId printer);
+ 
++/* Patch156: exact native Beads of Ruin notice following a fainted
++ * opposing mon's replacement. A completed native choice is not a new
++ * automatic action receipt. Never admit the party or move-choice UI. */
++static bool32 SG156BeadsReplacement(enum BattlerId printer)
++{
++    extern const u8 BattleScript_RuinAbilityActivatesBeads[];
++    extern const u8 BattleScript_HandleFaintedMonMultipleEnd[];
++    extern const u8 BattleScript_SGTrainerReplacementNotice[];
++    extern const u8 BattleScript_PsychicSurgeActivates[];
++    enum BattlerId entrant = gDisplayBattler;
++    if (!SGReconstructionDoubleControllers() || !gBattleTurnCounter
++        || gBattleOutcome || gAbsentBattlerFlags || gCurrentMove != MOVE_NONE
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_HANDLE_NEXT_BATTLER
++        || gBattleStruct->eventState.switchIn != SWITCH_IN_EVENTS_FIRST_BLOCK
++        || gBattleStruct->eventState.battlerSwitchIn != FIRST_EVENT_BLOCK_IMMUNITY_ABILITIES
++        || (entrant != 1 && entrant != 3) || gDisplayAbility != ABILITY_BEADS_OF_RUIN
++        || gBattleScripting.battler != entrant || gBattlerAbility != entrant
++        || !gBattleStruct->battlerState[entrant].switchIn || !gBattleMons[entrant].volatiles.beadsOfRuin
++        || gBattlerAttacker != printer || gBattleControllerExecFlags != (1u << printer)
++        || gBattlescriptCurrInstr != BattleScript_RuinAbilityActivatesBeads + 8
++        || gBattleCommunication[MSG_DISPLAY] != 1
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys)
++        return FALSE;
++    const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
++    if (stack == NULL || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)) return FALSE;
++    /* Native General Abilities may stack Psychic Surge before Beads.
++     * Require the original replacement switchinevents return at the
++     * bottom and only the specifically witnessed pending surge above it. */
++    const u8 *ret = stack->ptr[0];
++    bool32 multiple = ret == BattleScript_HandleFaintedMonMultipleEnd;
++    if ((!multiple && ret != BattleScript_SGTrainerReplacementNotice + 34)
++        || (!multiple && gBattlerFainted != entrant)
++        || (stack->size != 1 && (stack->size != 2 || stack->ptr[1] != BattleScript_PsychicSurgeActivates)))
++        return FALSE;
++    u32 slot = gBattlerPartyIndexes[entrant];
++    if (slot >= PARTY_SIZE || GetMonData(&gEnemyParty[slot], MON_DATA_SPECIES) != gBattleMons[entrant].species
++        || !GetMonData(&gEnemyParty[slot], MON_DATA_HP)) return FALSE;
++    /* Native switch-order code has already cleared old-slot and chosen-slot
++     * fields. Require an actual defeated, EXP-credited inactive opponent. */
++    bool32 defeated = FALSE;
++    for (u32 i = 0; i < PARTY_SIZE; i++)
++        if (i != gBattlerPartyIndexes[1] && i != gBattlerPartyIndexes[3]
++            && (gBattleStruct->givenExpMons & (1u << i))
++            && GetMonData(&gEnemyParty[i], MON_DATA_SPECIES) != SPECIES_NONE
++            && GetMonData(&gEnemyParty[i], MON_DATA_HP) == 0) defeated = TRUE;
++    if (!defeated) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++        if (!IsBattlerAlive(b) || gBattlerPartyIndexes[b] >= PARTY_SIZE || GetActiveGimmick(b) != GIMMICK_NONE
++            || ((b & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[b]]))) return FALSE;
++    return gBattlerPartyIndexes[0] != gBattlerPartyIndexes[2]
++        && gBattlerPartyIndexes[1] != gBattlerPartyIndexes[3];
++}
++
+ static bool32 SGDoubleNonChoicePrinter(enum BattlerId battler, u16 id)
+ {
+     switch (id)
+@@ -2279,6 +2336,8 @@
+     case STRINGID_INTROSENDOUT:
+         return SGReconstructionDoubleIntroScope(battler, id);
+ #endif
++    case STRINGID_ABILITYWEAKENEDSURROUNDINGMONSSPDEF:
++        return SG156BeadsReplacement(battler);
+     case STRINGID_CURSEDBODYDISABLED:
+         return SGReconstructionMixedCursedBodyScope(battler);
+     case STRINGID_BATTLERFAINTED:
