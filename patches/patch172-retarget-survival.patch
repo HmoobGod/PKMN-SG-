@@ -1,0 +1,78 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -22590,6 +22590,65 @@
+         *cost += GetStealthHazardDamageByTypesAndHP(TYPE_SIDE_HAZARD_SHARP_STEEL, types[0], types[1], maxHp);
+     return TRUE;
+ }
++/* Patch172: admit an otherwise uncertain new ability-aware switch only
++ * when the remaining ally can take two turns of the full modeled enemy
++ * pressure, without credit for target choice, future KO, or reserve attacks.
++ * No change to legacy or already-admitted low-bound switch paths. */
++static bool32 SG172RetargetSurvival(enum BattlerId actor)
++{
++    enum BattlerId ally=actor^2;
++    if (SGDoubleLiveMask()!=15 || gBattleTurnCounter || gFieldStatuses
++        || CountUsablePartyMons(1) || SGTacticalPendingDamage(ally)
++        || SGTacticalConfusionPressure(ally)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.transformed
++            || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.multipleTurns
++            || gBattleMons[b].volatiles.rechargeTimer || SGTacticalTrait(b,ABILITY_OMEGA)
++            || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++    }
++    enum Type types[3]; GetBattlerTypes(ally,FALSE,types);
++    u32 sum=0, burn=0, selfCost=0;
++    bool32 ownKnown=FALSE;
++    for (u32 f=1;f<4;f+=2)
++    {
++        enum Type ft[3]; GetBattlerTypes(f,FALSE,ft);
++        u32 peak=0; bool32 known=FALSE;
++        for (u32 i=0;i<MAX_MON_MOVES;i++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,i)) continue;
++            enum Move m=gBattleMons[f].moves[i]; known=TRUE;
++            if (!SG129Plain(m) || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)) return FALSE;
++            u32 power=SGTacticalMovePower(f,ally,m);
++            if (!power) return FALSE;
++            u32 high=SG143DamageRollsMode(f,ally,m,ft,types,power,0,NULL,FALSE,FALSE).high;
++            u32 critical=SG143DamageRollsMode(f,ally,m,ft,types,power,0,NULL,TRUE,FALSE).high;
++            peak=max(peak,max(high,critical));
++            for (u32 j=0;j<GetMoveAdditionalEffectCount(m);j++)
++            {
++                const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,j);
++                if (e->self) return FALSE;
++                if (e->moveEffect==MOVE_EFFECT_FLINCH) continue;
++                if (e->moveEffect!=MOVE_EFFECT_BURN) return FALSE;
++                if (!SGTacticalType(types,TYPE_FIRE))
++                    burn=max(burn,max(1,gBattleMons[ally].maxHP/((GetConfig(B_BURN_DAMAGE)>=GEN_7 || GetConfig(B_BURN_DAMAGE)==GEN_1)?16:8)));
++            }
++        }
++        if (!known) return FALSE;
++        sum+=peak;
++        for (u32 i=0;i<MAX_MON_MOVES;i++)
++        {
++            if (!SGTacticalMovePPAvailable(ally,i)) continue;
++            enum Move m=gBattleMons[ally].moves[i]; ownKnown=TRUE;
++            if (!SG129Plain(m) || !SG133StableActiveType(ally,m)) return FALSE;
++            selfCost=max(selfCost,SGTacticalAttackCost(ally,f,m,gBattleMons[f].hp));
++        }
++    }
++    return ownKnown && sum+burn+selfCost < (gBattleMons[ally].hp+1)/2;
++}
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+     if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
+@@ -22631,7 +22690,8 @@
+              * crossover if the old high bound would not have switched.
+              * Keep prior switch admission and full reserve cost unchanged. */
+             if (threat.low < hp && SG171DamageRollsMode(foe,actor,m,ft,own,
+-                    SGTacticalMovePower(foe,actor,m),0,NULL,FALSE,FALSE,TRUE).high < hp) continue;
++                    SGTacticalMovePower(foe,actor,m),0,NULL,FALSE,FALSE,TRUE).high < hp
++                && !SG172RetargetSurvival(actor)) continue;
+ 
+             lethal |= 1u << foe;
+             for (enum BattlerId ally = 0; ally < 4; ally += 2)
