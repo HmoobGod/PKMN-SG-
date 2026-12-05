@@ -1,0 +1,139 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8761,6 +8761,115 @@
+     return rescue;
+ }
+ 
++/* Patch174: secondary burn survival through real timely recovery. */
++static bool32 SG174BurnHealKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
++{
++    enum BattlerId hitter=setter^2, other=foe^2;
++    bool32 dew = guard == MOVE_LIFE_DEW;
++    if ((!dew && guard != MOVE_RECOVER && guard != MOVE_SOFT_BOILED && guard != MOVE_SLACK_OFF)
++        || (dew ? GetMoveEffect(guard)!=EFFECT_LIFE_DEW : !SGTacticalSelfHeal(guard))
++        || gBattleMons[setter].volatiles.healBlock || (dew && gBattleMons[hitter].volatiles.healBlock)
++        || !SGTacticalAllyHealSafe(setter,hitter)
++        || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(setter,guard) || !SG161DropKOAvailable(hitter,attack)
++        || GetBattlerMoveTargetType(setter,guard)!=TARGET_USER
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
++        || !SGTacticalBeforeThreats(setter,other,guard)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_INFILTRATOR) || SGTacticalTrait(b,ABILITY_VOIDTOUCH)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++    }
++    struct SGTacticalPlan p={attack,foe},next={attack,other};
++    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
++        || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++        || SG143Accuracy(hitter,foe,attack)!=100 || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
++    bool32 enoughPP=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
++    if (!enoughPP) return FALSE;
++    enum Type ht[3];GetBattlerTypes(setter,FALSE,ht);
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[setter].moves[j];
++        if (!SGTacticalMovePPAvailable(setter,j) || m==guard) continue;
++        if (m==MOVE_LIFE_DEW || SGTacticalSelfHeal(m)) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
++            || SG144AlternateMayKO(setter,foe,m,ht) || SG144AlternateMayKO(setter,other,m,ht)) return FALSE;
++    }
++    for (u32 f=1;f<4;f+=2)
++    {
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++            enum Move m=gBattleMons[f].moves[j];known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)
++                || SGTacticalRecoveryEarly(setter,f,guard,m)) return FALSE;
++            for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
++            {
++                const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
++                if (e->self || e->moveEffect!=MOVE_EFFECT_BURN) return FALSE;
++            }
++        }
++        if (!known) return FALSE;
++    }
++    bool32 rescue=FALSE;
++    enum Type ot[3];GetBattlerTypes(other,FALSE,ot);
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v),o=SGTacticalReadThreat(other,v);
++        u32 hp=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
++        u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
++        u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
++        if (!t.known || !o.known || full>=65535 || full!=removed+remaining || remaining+cost>=healed) return FALSE;
++        if (SGTacticalType(vt,TYPE_FIRE) || SGTacticalTrait(v,ABILITY_MAGIC_GUARD)
++            || SGTacticalTrait(v,ABILITY_WATER_VEIL) || SGTacticalTrait(v,ABILITY_WATER_BUBBLE)
++            || SGTacticalTrait(v,ABILITY_THERMAL_EXCHANGE) || SGTacticalTrait(v,ABILITY_PURIFYING_SALT)
++            || SGTacticalTrait(v,ABILITY_SHIELD_DUST)) continue;
++        u32 burn=max(1,gBattleMons[v].maxHP/((GetConfig(B_BURN_DAMAGE)>=GEN_7 || GetConfig(B_BURN_DAMAGE)==GEN_1)?16:8));
++        if (SGTacticalTrait(v,ABILITY_HEATPROOF)) burn=max(1,burn/2);
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++            enum Move m=gBattleMons[other].moves[j];
++            u32 hit=SGTacticalDamage(other,v,m,ot,vt);
++            if (!hit) continue;
++            for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
++            {
++                const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
++                if (e->moveEffect==MOVE_EFFECT_BURN && !e->self && !e->onlyIfTargetRaisedStats
++                    && !e->onChargeTurnOnly && !e->preAttackEffect
++                    && (!e->chance || !SGTacticalTrait(other,ABILITY_SHEER_FORCE)))
++                {
++                    /* Model the first residual tick even if burn is probabilistic.
++                     * Require both allies to survive; no credit for later heals. */
++                    if (hit+cost+burn>=healed) return FALSE;
++                    if (hit+cost+burn>=hp && healed>hp)
++                    {
++                        u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
++                        if (critical+cost+burn>=healed) return FALSE;
++                        rescue=TRUE;
++                    }
++                }
++            }
++        }
++    }
++    return rescue;
++}
++
+ /* Patch163: prefer adequate self recovery over Life Dew only when the
+  * same timely partner KO leaves a known ordinary hit that Dew cannot
+  * cover, and the stronger heal preserves BOTH allies. No future healing
+@@ -9866,6 +9975,20 @@
+                         if (SG173BurnKO(h,f,guard,attack))
+                         { bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected; }
+                     }
++    if (!screenFound && (forecast || prior))
++        for (u32 h=0;h<4;h+=2)
++            for (u32 f=1;f<4;f+=2)
++                for (u32 i=0;i<MAX_MON_MOVES;i++)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                        u8 mine=battler==h?i:j;
++                        if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move!=(battler==h?attack:guard)
++                                || prior->target!=(battler==h?f:h)))) continue;
++                        if (SG174BurnHealKO(h,f,guard,attack))
++                        { bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected; }
++                    }
+     /* An adequate self heal plus the real partner KO is preferable to
+      * a forecast-fatal quarter heal. Match the other actor's receipt. */
+     if (!screenFound && (forecast || prior))
