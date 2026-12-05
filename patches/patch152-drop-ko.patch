@@ -1,0 +1,103 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8120,6 +8120,79 @@
+     }
+     return rescue;
+ }
++/* Patch152: complementary attack suppression and timely partner KO.
++ * The ordinary full-focus bound is retained for both allies; only the
++ * removed foe's known hit is subtracted. No credit against critical hits. */
++static bool32 SG152DropKO(enum BattlerId setter, enum BattlerId foe, enum Move drop, enum Move attack)
++{
++    enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
++    int a, sp;
++    if (drop <= MOVE_NONE || drop >= MOVES_COUNT || attack <= MOVE_NONE || attack >= MOVES_COUNT) return FALSE;
++    SGTacticalDropSteps(drop, &a, &sp);
++    if (!a || sp || gBattleTurnCounter || SGDoubleLiveMask() != 15 || gBattlersCount != 4
++        || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
++        || gSideStatuses[0] || gSideStatuses[1] || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || !SGTacticalComboAvailable(setter, drop) || !SGTacticalComboAvailable(hitter, attack)
++        || GetMoveEffect(attack) != EFFECT_HIT || GetMoveTarget(attack) != TARGET_SELECTED
++        || GetMoveStrikeCount(attack) > 1 || !SG133StableActiveType(hitter, attack)
++        || GetBattlerMoveTargetType(setter, drop) != TARGET_SELECTED) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.encoreTimer
++            || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return FALSE;
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
++    }
++    enum Type types[3]; GetBattlerTypes(other, FALSE, types);
++    if (!SGTacticalControl(setter, other, drop, types, 0)
++        || SGTacticalRedirectRisk(setter, other, drop)) return FALSE;
++    struct SGTacticalPlan p = {attack, foe};
++    if (!SGTacticalTimelyCoverage(hitter, foe, attack, SGTacticalPartnerHit(setter, foe, &p), FALSE)
++        || SG143Accuracy(hitter, foe, attack) != 100) return FALSE;
++    struct SGTacticalDropImpact impact = {0};
++    if (!SGTacticalDropImpact(setter, other, drop, &impact)) return FALSE;
++    for (u32 f = 1; f < 4; f += 2)
++    {
++        bool32 known = FALSE;
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++            enum Move m = gBattleMons[f].moves[j]; known = TRUE;
++            if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++                || !IsBattleMovePhysical(m) || GetMoveStrikeCount(m) > 1
++                || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)
++                || SGTacticalRecoveryEarly(setter,f,drop,m)) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    GetBattlerTypes(setter,FALSE,types);
++    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++    {
++        enum Move m = gBattleMons[setter].moves[j];
++        if (!SGTacticalMovePPAvailable(setter,j) || m == drop) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++            || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(setter,m)) return FALSE;
++        for (u32 f = 1; f < 4; f += 2) if (SG144AlternateMayKO(setter,f,m,types)) return FALSE;
++    }
++    bool32 rescue = FALSE;
++    for (u32 v = 0; v < 4; v += 2)
++    {
++        enum Type vt[3]; GetBattlerTypes(v,FALSE,vt);
++        u32 k = v/2, hp = gBattleMons[v].hp, full = SGTacticalPressure(v,vt);
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe,v);
++        u32 removed = max(t.physical,t.special), remaining = impact.before[k];
++        u32 cost = v == hitter ? SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp) : 0;
++        if (!t.known || full >= 65535 || full < removed + remaining || cost >= hp) return FALSE;
++        u32 fixed = full - removed - remaining;
++        if (fixed + impact.after[k] + cost >= hp) return FALSE;
++        if (fixed + remaining + cost >= hp && impact.after[k] < remaining) rescue = TRUE;
++    }
++    return rescue;
++}
++
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -8983,6 +9056,20 @@
+                                 }
+                             }
+                         }
++    if (!screenFound && (forecast || prior))
++        for (u32 h = 0; h < 4; h += 2)
++            for (u32 f = 1; f < 4; f += 2)
++                for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                    {
++                        enum Move drop = gBattleMons[h].moves[i], attack = gBattleMons[h ^ 2].moves[j];
++                        u8 mine = battler == h ? i : j;
++                        if ((r->unusableMask & (1u << mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move != (battler == h ? attack : drop)
++                                || prior->target != (battler == h ? f : f ^ 2)))) continue;
++                        if (SG152DropKO(h,f,drop,attack))
++                        { bestSlot = mine; bestTarget = battler == h ? f ^ 2 : f; goto sg137_selected; }
++                    }
+     /* Only after existing proven support plans: a narrowly scoped two-hit
+      * rescue, with actual matching first receipt on the second selection. */
+     if (!screenFound && (forecast || prior))
