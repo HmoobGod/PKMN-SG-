@@ -1,0 +1,50 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -9080,15 +9080,20 @@
+ {
+     enum BattlerId hitter = healer ^ 2;
+     bool32 dew=heal==MOVE_LIFE_DEW;
++    bool32 ally=heal==MOVE_HEAL_PULSE || heal==MOVE_FLORAL_HEALING;
++    u32 healTarget=ally?TARGET_SELECTED:TARGET_USER;
+     if (!gBattleTurnCounter || !IsBattlerAlive(healer) || !IsBattlerAlive(hitter)
+         || !IsBattlerAlive(foe) || IsBattlerAlive(foe ^ 2) || CountUsablePartyMons(1)
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
+         || !IsOnPlayerSide(healer) || IsOnPlayerSide(foe)
+-        || (!dew && !SGTacticalSelfHeal(heal)) || heal == MOVE_ROOST
++        || (!dew && !ally && !SGTacticalSelfHeal(heal)) || heal == MOVE_ROOST
+         || (dew && (GetMoveEffect(heal)!=EFFECT_LIFE_DEW || gBattleMons[hitter].volatiles.healBlock))
++        || (ally && (GetMoveEffect(heal)!=EFFECT_HEAL_PULSE
++            || gBattleMons[hitter].volatiles.healBlock
++            || !SGTacticalReachable(healer,hitter,heal)))
+         || !SG161DropKOAvailable(healer,heal) || !SG161DropKOAvailable(hitter,attack)
+-        || GetBattlerMoveTargetType(healer,heal) != TARGET_USER
+-        || GetMoveTarget(heal) != TARGET_USER || gBattleMons[healer].volatiles.healBlock
++        || GetBattlerMoveTargetType(healer,heal) != healTarget
++        || GetMoveTarget(heal) != healTarget || gBattleMons[healer].volatiles.healBlock
+         || attack <= MOVE_NONE || attack >= MOVES_COUNT || GetMoveEffect(attack) != EFFECT_HIT
+         || GetMoveTarget(attack) != TARGET_SELECTED || GetMoveStrikeCount(attack) > 1
+         || !SG133StableActiveType(hitter,attack) || !SGTacticalAllyHealSafe(healer,hitter)
+@@ -9143,7 +9148,7 @@
+         u32 full=SGTacticalPressure(v,vt), hit=max(t.physical,t.special);
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         u32 current=gBattleMons[v].hp, maxHP=gBattleMons[v].maxHP;
+-        u32 after=min(maxHP,current+(dew?maxHP/4:(v==healer?SGTacticalHealAmount(v,heal):0)));
++        u32 after=min(maxHP,current+(dew?maxHP/4:(ally?(v==hitter?maxHP/2:0):(v==healer?SGTacticalHealAmount(v,heal):0))));
+         if (!t.known || full>=65535 || full<hit || full+cost>=after) return 0;
+         if (full+cost>=current) lethalBefore=TRUE;
+         u32 fixed=full-hit+cost;
+@@ -10120,11 +10125,12 @@
+                 {
+                     enum Move heal=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                     u8 mine=battler==h?i:j;
++                    enum BattlerId recipient=(heal==MOVE_HEAL_PULSE || heal==MOVE_FLORAL_HEALING)?(h^2):h;
+                     if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || (prior && (prior->move!=(battler==h?attack:heal)
+-                            || prior->target!=(battler==h?f:h)))) continue;
++                            || prior->target!=(battler==h?f:recipient)))) continue;
+                     u32 score=SG164FollowRecovery(h,f,heal,attack);
+-                    if (score>bestRecovery) {bestRecovery=score;bestSlot=mine;bestTarget=battler==h?h:f;}
++                    if (score>bestRecovery) {bestRecovery=score;bestSlot=mine;bestTarget=battler==h?recipient:f;}
+                 }
+         if (bestRecovery) goto sg137_selected;
+     }
