@@ -1,0 +1,104 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2478,6 +2478,84 @@
+         && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
+ }
+ 
++/* Patch148: ordinary same-turn foe recoil faint with exactly one absent
++ * owned ally. Reuse the two original automatic receipts, never the enemy
++ * selected-action buffer. The native faint script and EXP printer are
++ * separate admissions. No reward, menu, party selection or RNG changes. */
++static bool32 SG148MixedRecoilContext(enum BattlerId foe)
++{
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0
++        || (foe != 1 && foe != 3) || gBattlerAttacker != foe
++        || (gAbsentBattlerFlags != 1 && gAbsentBattlerFlags != 4)
++        || gBattleMons[foe].hp != 0 || !IsBattlerAlive(foe ^ 2)
++        || sSGDoubleNotice.planLiveMask[0] != 0xF || sSGDoubleNotice.planLiveMask[1] != 0xF
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys
++        || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT
++        || GetMoveEffect(gCurrentMove) != EFFECT_RECOIL || !GetMoveRecoil(gCurrentMove))
++        return FALSE;
++    enum BattlerId absent = gAbsentBattlerFlags == 1 ? 0 : 2;
++    if (gBattleMons[absent].hp != 0 || !IsBattlerAlive(absent ^ 2)) return FALSE;
++    for (u32 i = 0; i < 4; i++)
++    {
++        if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
++            || !SGDoubleGimmickAllowed(i) || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]])))
++            return FALSE;
++    }
++    return GetMonData(&gPlayerParty[gBattlerPartyIndexes[absent]], MON_DATA_HP) == 0;
++}
++
++static bool32 SG148MixedRecoilFaint(void)
++{
++    extern const u8 BattleScript_SGOwnedFaintNotice[];
++    enum BattlerId foe = gBattlerFainted;
++    if (!SG148MixedRecoilContext(foe) || !InBattleRunningActions()
++        || gBattlescriptCurrInstr != BattleScript_SGOwnedFaintNotice
++        || gBattleScripting.battler != foe || gBattleControllerExecFlags != (1u << foe)
++        || gBattleCommunication[MSG_DISPLAY] != 1 || !gBattleStruct->battlerState[foe].fainted)
++        return FALSE;
++    /* Cmd_tryfaintmon pushes the next instruction, the final return byte
++     * of the 20-byte native recoil script. No generic self-KO admission. */
++    const struct BattleScriptsStack *stack = gBattleResources->battleScriptsStack;
++    if (stack == NULL || stack->size == 0 || stack->size > ARRAY_COUNT(stack->ptr)
++        || stack->ptr[stack->size - 1] != BattleScript_MoveEffectRecoil + 19) return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[foe];
++    return buffer[0] == CONTROLLER_PRINTSTRING && (buffer[2] | (buffer[3] << 8)) == STRINGID_BATTLERFAINTED;
++}
++
++static bool32 SG148MixedRecoilExp(void)
++{
++    enum BattlerId foe = gBattlerFainted;
++    if (!SG148MixedRecoilContext(foe)
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattlescriptCurrInstr != BattleScript_GiveExp + 6 || gBattleScripting.getexpState != 3
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
++        || gBattleStruct->eventState.faintedActionBattler != foe || gBattlerTarget != foe
++        || !gBattleStruct->battlerState[foe].fainted
++        || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe]))) return FALSE;
++    enum BattlerId printer = gAbsentBattlerFlags == 1 ? 2 : 0;
++    u32 slot = gBattleStruct->expGetterMonId;
++    if (gBattleStruct->expGetterBattlerId != printer || gBattleControllerExecFlags != (1u << printer)
++        || slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
++        || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
++        || gBattleResources->beforeLvlUp == NULL || slot == gBattlerPartyIndexes[printer ^ 2]) return FALSE;
++    struct Pokemon *mon = &gPlayerParty[slot];
++    if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon)) return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[printer];
++    if (buffer[0] != CONTROLLER_PRINTSTRING) return FALSE;
++    u16 id = buffer[2] | (buffer[3] << 8);
++    if (id == STRINGID_PKMNGAINEDEXP)
++        return (gBattleStruct->expSentInMons & (1u << slot)) || MonHasItemHoldEffect(mon, HOLD_EFFECT_EXP_SHARE);
++    return id == STRINGID_TEAMGAINEDEXP && slot != gBattlerPartyIndexes[printer]
++        && gBattleStruct->teamGotExpMsgPrinted && !(gBattleStruct->expSentInMons & (1u << slot));
++}
++
+ /* Patch59: a surviving owned attacker can finish an opposing mon in
+  * the same action turn after its teammate fainted and became absent.
+  * This witness is only the exact nonchoice faint printer, never a
+@@ -2617,7 +2695,7 @@
+ {
+     if (!victory && SGSoloOwnedActionFaint(FALSE)) return TRUE;
+     if (!SGDoubleNoticeContext())
+-        return !victory && (SGMixedResidualFoeFaint() || SGMixedResidualStatusFoeFaint() || SGMixedActionFoeFaint());
++        return !victory && (SG148MixedRecoilFaint() || SGMixedResidualFoeFaint() || SGMixedResidualStatusFoeFaint() || SGMixedActionFoeFaint());
+     if (victory)
+     {
+         if (gBattleOutcome != B_OUTCOME_WON || IsBattlerAlive(1) || IsBattlerAlive(3)
+@@ -2708,6 +2786,7 @@
+  * recipient order and routes bench notices to the surviving controller. */
+ bool32 SGReconstructionMixedActionExpScope(void)
+ {
++    if (SG148MixedRecoilExp()) return TRUE;
+     enum BattlerId actor = gBattlerAttacker, foe = gBattlerFainted;
+     enum BattlerId printer = gBattleStruct != NULL ? gBattleStruct->expGetterBattlerId : 0;
+     if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
