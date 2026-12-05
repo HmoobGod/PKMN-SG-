@@ -1,0 +1,14 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8067,7 +8067,10 @@
+         u32 reducedRemoved = physical ? max(t.special, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.physical) + 1)
+                                       : max(t.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.special) + 1);
+         if (fixed + reduced + cost >= hp) return FALSE;
+-        if (fixed + remaining + cost >= hp && fixed + reduced + reducedRemoved >= hp
++        /* Patch150 experiment: Reflect plus a timely KO is useful even
++         * when Reflect alone can cover both ordinary incoming hits. Do not
++         * require a second lethal crossover that would reject safe plans. */
++        if (fixed + remaining + cost >= hp && (physical || fixed + reduced + reducedRemoved >= hp)
+             && SG143ScreenReducesRisk(other, v, physical, hp - fixed - cost)) rescue = TRUE;
+     }
+     return rescue;
