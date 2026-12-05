@@ -1,0 +1,62 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8086,23 +8086,26 @@
+ /* Joint barrier + timely KO: neither action alone provides the modeled
+  * ordinary-hit survival crossover. Do not credit critical-hit protection.
+  * Keep all unremoved foe pressure and all attack self-costs. */
++static bool32 SG161DropKOAvailable(enum BattlerId actor, enum Move move);
++
+ static bool32 SG142ScreenKO(enum BattlerId setter, enum BattlerId foe, enum Move screen, enum Move attack, u32 *borderlineRisk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     bool32 physical = screen == MOVE_REFLECT;
+-    if ((!physical && screen != MOVE_LIGHT_SCREEN) || gBattleTurnCounter != 0
++    bool32 expanded = gBattleTurnCounter != 0;
++    if ((!physical && screen != MOVE_LIGHT_SCREEN)
+         || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || SGDoubleLiveMask() != 15
+         || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe)
+         || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather || gFieldStatuses
+         || GetMoveEffect(screen) != (physical ? EFFECT_REFLECT : EFFECT_LIGHT_SCREEN)
+-        || GetBattlerMoveTargetType(setter, screen) != TARGET_USER || !SGTacticalComboAvailable(setter, screen)
++        || GetBattlerMoveTargetType(setter, screen) != TARGET_USER || !SG161DropKOAvailable(setter, screen)
+         || attack <= MOVE_NONE || attack >= MOVES_COUNT || GetMoveEffect(attack) != EFFECT_HIT
+         || GetMoveTarget(attack) != TARGET_SELECTED || GetMoveStrikeCount(attack) > 1
+-        || !SG133StableActiveType(hitter, attack) || !SGTacticalComboAvailable(hitter, attack)) return FALSE;
++        || !SG133StableActiveType(hitter, attack) || !SG161DropKOAvailable(hitter, attack)) return FALSE;
+     /* Patch154: borderline physical Reflect only. Keep the prior screen
+      * admission untouched when no risk output is requested. */
+-    if (borderlineRisk && (!physical || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++    if (borderlineRisk && (!physical || CountUsablePartyMons(1)
+         || SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA))) return FALSE;
+     for (u32 b = 0; b < 4; b++)
+     {
+@@ -8114,17 +8117,26 @@
+             || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)
+             || SGTacticalTrait(b, ABILITY_MOLD_BREAKER) || SGTacticalTrait(b, ABILITY_TERAVOLT)
+             || SGTacticalTrait(b, ABILITY_TURBOBLAZE)) return FALSE;
+-        for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return FALSE;
++        /* Patch162: owned passive Leftovers only; no recovery credited. */
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++)
++            if (gBattleMons[b].items[i] != ITEM_NONE)
++            {
++                if (!(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return FALSE;
++                expanded = TRUE;
++            }
+     }
+     for (u32 b = 0; b < 4; b += 2)
+         if (gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.throatChopTimer
+             || gBattleMons[b].volatiles.encoreTimer || SGTacticalTrait(b, ABILITY_GORILLA_TACTICS)) return FALSE;
+     if (SGTacticalTrait(hitter, ABILITY_ADAPTABILITY) || SGTacticalTrait(hitter, ABILITY_TINTED_LENS)
+         || SGTacticalTrait(hitter, ABILITY_NEUROFORCE) || SGTacticalTrait(hitter, ABILITY_LIKE_A_DRAGON)) return FALSE;
++    /* Preserve the original ordinary opening-screen path. In expanded
++     * contexts, do not assume an unknown enemy replacement is harmless. */
+     for (u32 i = 0; i < PARTY_SIZE; i++)
+         if (i != gBattlerPartyIndexes[setter] && i != gBattlerPartyIndexes[hitter]
+             && GetMonData(&gPlayerParty[i], MON_DATA_SPECIES) && !GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG)
+-            && GetMonData(&gPlayerParty[i], MON_DATA_HP)) return FALSE;
++            && GetMonData(&gPlayerParty[i], MON_DATA_HP)) expanded = TRUE;
++    if (expanded && CountUsablePartyMons(1)) return FALSE;
+     for (u32 f = 1; f < 4; f += 2)
+     {
+         if (gBattleMons[f].volatiles.imprison || SGTacticalScreenBreaker(f)
