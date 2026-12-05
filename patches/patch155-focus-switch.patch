@@ -1,0 +1,66 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -21993,7 +21993,53 @@
+         }
+         if (!known) return PARTY_SIZE;
+     }
+-    if (!lethal) return PARTY_SIZE;
++    /* Patch155: two individually survivable attacks may together KO.
++     * Retain the old switch path and reject uncertain control alternatives. */
++    bool32 combined = FALSE;
++    if (!lethal)
++    {
++        if (SGDoubleLiveMask() != 15 || gBattleTurnCounter || gFieldStatuses
++            || SGTacticalPendingDamage(actor ^ 2)) return PARTY_SIZE;
++        u32 hp = gBattleMons[actor].hp, sum = 0;
++        for (u32 b = 0; b < 4; b++)
++        {
++            if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b)
++                || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
++                || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
++                || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.substitute
++                || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)) return PARTY_SIZE;
++            for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return PARTY_SIZE;
++        }
++        for (u32 f = 1; f < 4; f += 2)
++        {
++            enum Type ft[3]; GetBattlerTypes(f,FALSE,ft);
++            u32 low = 0;
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(f,i)) continue;
++                enum Move m = gBattleMons[f].moves[i];
++                if (SG143Accuracy(f,actor,m) != 100 || MoveIgnoresTargetAbility(m)) return PARTY_SIZE;
++                low = max(low, SGTacticalDamageRange(f,actor,m,ft,own).low);
++                for (u32 ally = 0; ally < 4; ally += 2)
++                {
++                    enum Type at[3]; GetBattlerTypes(ally,FALSE,at);
++                    for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                    {
++                        if (!SGTacticalMovePPAvailable(ally,j)) continue;
++                        enum Move am = gBattleMons[ally].moves[j];
++                        if (!SG129Plain(am) || !SG133StableActiveType(ally,am)) return PARTY_SIZE;
++                        if (!SGTacticalRecoveryEarly(ally,f,am,m)
++                            && SGTacticalDamageRange(ally,f,am,at,ft).high >= SGTacticalFocusHP(f)) return PARTY_SIZE;
++                    }
++                }
++            }
++            if (low < (hp+2)/3) return PARTY_SIZE;
++            sum += low;
++        }
++        if (sum < hp) return PARTY_SIZE;
++        combined = TRUE;
++        lethal = 0xA;
++    }
+     u32 best = PARTY_SIZE, bestMargin = 0, bestKO = 0, bestEffective = 0;
+     for (u32 slot = 0; slot < PARTY_SIZE; slot++)
+     {
+@@ -22017,7 +22063,7 @@
+                     uq4_12_t mod = SGTacticalTypeModifier(t, types);
+                     if (SG132ReserveImmune(mon, foe, m)) mod = 0;
+                     enum Type ownTypes[3]; GetBattlerTypes(actor, FALSE, ownTypes);
+-                    if (SGTacticalDamage(foe, actor, m, ft, ownTypes) >= gBattleMons[actor].hp
++                    if ((combined || SGTacticalDamage(foe, actor, m, ft, ownTypes) >= gBattleMons[actor].hp)
+                         && mod > UQ_4_12(0.5)) viable = FALSE;
+                     if (!mod) continue;
+                     bool32 physical = GetMoveCategory(m) == DAMAGE_CATEGORY_PHYSICAL;
