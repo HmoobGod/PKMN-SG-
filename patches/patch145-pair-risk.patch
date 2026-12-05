@@ -1,0 +1,177 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7704,6 +7704,150 @@
+     /* An omitted/uncertain calculation is not evidence against a direct KO. */
+     return !high || high + 2 >= hp;
+ }
++/* A two-hit forecast is conditional on both selected actions reaching an
++ * unchanged target. Restrict this last-resort rescue to simple non-contact
++ * attacks and inspected traits. No hypothetical state, RNG, or action writes. */
++struct SG145HitDist { u32 damage[33], mass[33], total; };
++static u32 SG145PairKOUnits(const struct SG145HitDist *first, const struct SG145HitDist *second, u32 hp)
++{
++    if (!first->total || !second->total || !hp) return 0;
++    u64 hit = 0, total = (u64)first->total * second->total;
++    for (u32 i = 0; i < 33; i++)
++    {
++        /* A first-hit KO removes the threat. Never credit a second hit on
++         * the fainted slot; native retargeting remains authoritative. */
++        if (first->damage[i] >= hp) hit += (u64)first->mass[i] * second->total;
++        else for (u32 j = 0; j < 33; j++)
++            if (second->damage[j] >= hp - first->damage[i])
++                hit += (u64)first->mass[i] * second->mass[j];
++    }
++    return (u32)(hit * 10000 / total);
++}
++static bool32 SG145PassiveTrait(enum Ability a)
++{
++    switch (a)
++    {
++    case ABILITY_NONE: case ABILITY_SOUNDPROOF: case ABILITY_STATIC:
++    case ABILITY_AFTERMATH: case ABILITY_PLUS: case ABILITY_LIGHTNING_ROD:
++    case ABILITY_ELECTROMORPHOSIS: case ABILITY_NATURAL_CURE: case ABILITY_REGENERATOR:
++    case ABILITY_TINTED_LENS: case ABILITY_WONDER_SKIN: case ABILITY_FLAME_BODY:
++    case ABILITY_MAGMA_ARMOR: case ABILITY_SMOULDERING: case ABILITY_VITAL_SPIRIT:
++    case ABILITY_SWIFT_SWIM: case ABILITY_IMMUNITY: return TRUE;
++    default: return FALSE;
++    }
++}
++static bool32 SG145InspectedTraits(enum BattlerId b)
++{
++    if (!SG145PassiveTrait(gBattleMons[b].ability)) return FALSE;
++    for (u32 i = 1; i <= MAX_MON_INNATES; i++)
++        if (IsInnateUnlockedByLevel(i, gBattleMons[b].level)
++            && !SG145PassiveTrait(GetSpeciesInnate(gBattleMons[b].species, i))) return FALSE;
++    return TRUE;
++}
++static bool32 SG145PairHit(enum BattlerId actor, enum BattlerId foe, enum Move move,
++                           struct SG145HitDist *dist, struct SGTacticalRange *ordinary)
++{
++    enum Type a[3], v[3]; GetBattlerTypes(actor, FALSE, a); GetBattlerTypes(foe, FALSE, v);
++    if (!SGTacticalReachable(actor, foe, move) || SGTacticalRedirectRisk(actor, foe, move)
++        || SGTacticalTypeModifier(GetMoveType(move), v) < UQ_4_12(1.0)
++        || !SG133StableActiveType(actor, move)) return FALSE;
++    struct SG143Odds odds = SG143CritOdds(actor, foe, move);
++    u32 acc = SG143Accuracy(actor, foe, move), power = SGTacticalMovePower(actor, foe, move);
++    if (!odds.denominator || odds.denominator > 256 || odds.numerator > odds.denominator || !acc || acc > 100) return FALSE;
++    /* The older low/high model is retained; only this pair forecast uses
++     * weighted ordinary, critical and miss branches. */
++    *ordinary = SG143DamageRollsMode(actor, foe, move, a, v, power, 0, dist->damage + 1, FALSE, FALSE);
++    struct SGTacticalRange critical = SG143DamageRollsMode(actor, foe, move, a, v, power, 0, dist->damage + 17, TRUE, FALSE);
++    if (!ordinary->low || !critical.low) return FALSE;
++    dist->damage[0] = 0; dist->total = 1600 * odds.denominator;
++    dist->mass[0] = (100 - acc) * 16 * odds.denominator;
++    for (u32 i = 0; i < 16; i++)
++    {
++        dist->mass[i+1] = acc * (odds.denominator - odds.numerator);
++        dist->mass[i+17] = acc * odds.numerator;
++    }
++    return TRUE;
++}
++static u32 SG145PairRescue(enum BattlerId foe, enum Move m0, enum Move m2)
++{
++    enum BattlerId other = foe ^ 2;
++    if (gBattleTurnCounter || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
++        || SGDoubleLiveMask() != 15 || gSideStatuses[0] || gSideStatuses[1] || gBattleWeather || gFieldStatuses
++        || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
++        || CountUsablePartyMons(0) || CountUsablePartyMons(1)) return 0;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG145InspectedTraits(b)
++            || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
++            || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
++            || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.transformed
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable != STATE_NONE
++            || gBattleMons[b].volatiles.imprison || gBattleMons[b].volatiles.torment
++            || gBattleMons[b].volatiles.encoreTimer || gBattleMons[b].volatiles.throatChopTimer) return 0;
++        for (u32 i = 0; i < MAX_MON_ITEMS; i++) if (gBattleMons[b].items[i] != ITEM_NONE) return 0;
++    }
++    /* In this scope no allied power aura may change after a first KO. */
++    if (SG143Trait(0, ABILITY_PLUS) && SG143Trait(2, ABILITY_PLUS)) return 0;
++    enum Move moves[2] = {m0,m2};
++    struct SG145HitDist dist[2]; struct SGTacticalRange ordinary[2];
++    u32 hp = gBattleMons[foe].hp;
++    for (u32 b = 0; b < 4; b += 2)
++    {
++        enum Move m = moves[b/2];
++        if (!SGTacticalComboAvailable(b, m) || GetMoveEffect(m) != EFFECT_HIT
++            || GetMoveTarget(m) != TARGET_SELECTED || GetBattlerMoveTargetType(b,m) != TARGET_SELECTED
++            || MoveMakesContact(m) || GetMoveAdditionalEffectCount(m) || GetMoveStrikeCount(m) > 1
++            || MoveIgnoresTargetAbility(m) || GetMoveType(m) == TYPE_WATER || IsSoundMove(m)) return 0;
++        /* Do not override support, switching or other live move alternatives. */
++        for (u32 i = 0; i < MAX_MON_MOVES; i++)
++            if (SGTacticalMovePPAvailable(b,i) && gBattleMons[b].moves[i] != m) return 0;
++        for (u32 f = 1; f < 4; f += 2)
++        {
++            bool32 known = FALSE;
++            for (u32 j = 0; j < MAX_MON_MOVES; j++)
++            {
++                enum Move em = gBattleMons[f].moves[j];
++                if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++                known = TRUE;
++                if (GetMoveEffect(em) != EFFECT_HIT || GetMoveTarget(em) != TARGET_SELECTED
++                    || GetMoveStrikeCount(em) > 1 || !SG133StableActiveType(f,em)
++                    || SGTacticalRecoveryEarly(b,f,m,em)) return 0;
++            }
++            if (!known || SGTacticalAttackCost(b,f,m,gBattleMons[f].hp)) return 0;
++        }
++        if (!SG145PairHit(b,foe,m,&dist[b/2],&ordinary[b/2]) || ordinary[b/2].high >= hp) return 0;
++        /* If a critical KO vacates the first target, allow native retargeting
++         * only in a safe context. Do not count its damage in the probability. */
++        if (!SGTacticalReachable(b,other,m) || SGTacticalRedirectRisk(b,other,m)) return 0;
++    }
++    if (GetMovePriority(m0) == GetMovePriority(m2) && SGTacticalEffectiveSpeed(0) == SGTacticalEffectiveSpeed(2)) return 0;
++    u32 first = SGTacticalRecoveryEarly(0,2,m0,m2) ? 1 : 0;
++    u32 units = SG145PairKOUnits(&dist[first],&dist[first^1],hp);
++    /* No single ordinary attack can eliminate the danger; risk is explicit.
++     * Require >=95% modeled success and a real survival crossover. */
++    if (units < 9500) return 0;
++    bool32 rescue = FALSE;
++    for (u32 v = 0; v < 4; v += 2)
++    {
++        enum Type vt[3]; GetBattlerTypes(v,FALSE,vt);
++        u32 full = SGTacticalPressure(v,vt), own = gBattleMons[v].hp;
++        struct SGTacticalThreat t = SGTacticalReadThreat(foe,v), o = SGTacticalReadThreat(other,v);
++        u32 hit = max(t.physical,t.special), rest = max(o.physical,o.special);
++        if (!t.known || !o.known || full >= 65535 || full != hit + rest || rest >= own) return 0;
++        /* The other foe must also be unable to KO on its modeled crit. */
++        for (u32 j = 0; j < MAX_MON_MOVES; j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++            enum Move em = gBattleMons[other].moves[j]; enum Type ot[3]; GetBattlerTypes(other,FALSE,ot);
++            struct SGTacticalRange crit = SG143DamageRollsMode(other,v,em,ot,vt,
++                SGTacticalMovePower(other,v,em),0,NULL,TRUE,FALSE);
++            if (crit.high >= own) return 0;
++        }
++        if (hit && full >= own) rescue = TRUE;
++    }
++    return rescue ? units : 0;
++}
+ /* Joint barrier + timely KO: neither action alone provides the modeled
+  * ordinary-hit survival crossover. Do not credit critical-hit protection.
+  * Keep all unremoved foe pressure and all attack self-costs. */
+@@ -8669,6 +8813,23 @@
+                                 }
+                             }
+                         }
++    /* Only after existing proven support plans: a narrowly scoped two-hit
++     * rescue, with actual matching first receipt on the second selection. */
++    if (!screenFound && (forecast || prior))
++    {
++        u32 bestPair = 0;
++        for (u32 f = 1; f < 4; f += 2)
++            for (u32 i = 0; i < MAX_MON_MOVES; i++)
++                for (u32 j = 0; j < MAX_MON_MOVES; j++)
++                {
++                    enum Move mine = info->moves[i], theirs = gBattleMons[battler ^ 2].moves[j];
++                    if ((r->unusableMask & (1u << i)) || !info->currentPp[i]
++                        || !SGTacticalMovePPAvailable(battler ^ 2,j)
++                        || (prior && (prior->move != theirs || prior->target != f))) continue;
++                    u32 score = SG145PairRescue(f,battler == 0 ? mine : theirs,battler == 0 ? theirs : mine);
++                    if (score > bestPair) { bestPair = score; bestSlot = i; bestTarget = f; }
++                }
++    }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
