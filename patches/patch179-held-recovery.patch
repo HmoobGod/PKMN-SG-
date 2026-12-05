@@ -1,0 +1,57 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8820,16 +8820,24 @@
+             || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
+             || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
+             || SGTacticalTrait(b,ABILITY_INFILTRATOR) || SGTacticalTrait(b,ABILITY_VOIDTOUCH)) return FALSE;
+-        /* Patch178: one owned passive recovery/status berry or Leftovers.
+-         * No prospective item benefit credited. Preserve enemy/stack veto;
++        /* One passive recovery item or owned supported berry/Life Orb.
++         * No prospective owned item benefit credited; preserve stack veto;
+          * berry consumption must not introduce an uncertain order or transfer. */
+         u32 held=0;
+         for (u32 i=0;i<MAX_MON_ITEMS;i++)
+         {
+             enum Item item=gBattleMons[b].items[i];
+             if (item==ITEM_NONE) continue;
+-            if (!IsOnPlayerSide(b) || ++held>1) return FALSE;
++            if (++held>1) return FALSE;
++            /* Patch179: passive enemy recovery is budgeted below for the
++             * surviving target. Other enemy items still fail closed. */
+             if (item==ITEM_LEFTOVERS) continue;
++            if (!IsOnPlayerSide(b)) return FALSE;
++            if (item==ITEM_LIFE_ORB)
++            {
++                if (!SGTacticalActiveHeld(b,HOLD_EFFECT_LIFE_ORB)) return FALSE;
++                continue;
++            }
+             if (item!=ITEM_LUM_BERRY && item!=ITEM_PECHA_BERRY && item!=ITEM_RAWST_BERRY
+                 && item!=ITEM_ORAN_BERRY && item!=ITEM_SITRUS_BERRY) return FALSE;
+             if (SGTacticalTrait(b,ABILITY_UNBURDEN) || SGTacticalTrait(b,ABILITY_HARVEST)
+@@ -8837,6 +8845,14 @@
+         }
+     }
+     struct SGTacticalPlan p={attack,foe},next={attack,other};
++    /* Do not project a second timely KO against a stale HP value.
++     * Budget the full native Leftovers tick even if it may be suppressed. */
++    if (SGTacticalHeld(other,HOLD_EFFECT_LEFTOVERS))
++    {
++        u32 futureHP=min(gBattleMons[other].maxHP,
++            gBattleMons[other].hp+max(1,gBattleMons[other].maxHP/16));
++        if (SGTacticalPartnerHit(setter,other,&next)<futureHP) return FALSE;
++    }
+     if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
+         || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
+         || SG143Accuracy(hitter,foe,attack)!=100 || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
+@@ -8889,6 +8905,11 @@
+         if (poisonContext && remaining>removed) return FALSE;
+         u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
++        /* Current attack cost already includes Life Orb. Reserve a second
++         * payment for the projected follow-up; never credit item healing. */
++        if (SGTacticalActiveHeld(v,HOLD_EFFECT_LIFE_ORB))
++            cost+=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp)
++                :max(1,gBattleMons[v].maxHP/10);
+         if (!t.known || !o.known || full>=65535 || full!=removed+remaining || remaining+cost>=healed) return FALSE;
+         for (u32 j=0;j<MAX_MON_MOVES;j++)
+         {
