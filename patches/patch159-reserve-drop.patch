@@ -1,0 +1,13 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8255,7 +8255,9 @@
+     bool32 physical = a != 0;
+     if (physical == (sp != 0) || gBattleTurnCounter || SGDoubleLiveMask() != 15 || gBattlersCount != 4
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
+-        || gSideStatuses[0] || gSideStatuses[1] || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        /* Patch159: a healthy owned reserve does not invalidate immediate
++         * survival of the two active allies. Enemy replacement remains excluded. */
++        || gSideStatuses[0] || gSideStatuses[1] || CountUsablePartyMons(1)
+         || !SGTacticalComboAvailable(setter, drop) || !SGTacticalComboAvailable(hitter, attack)
+         || GetMoveEffect(attack) != EFFECT_HIT || GetMoveTarget(attack) != TARGET_SELECTED
+         || GetMoveStrikeCount(attack) > 1 || !SG133StableActiveType(hitter, attack)
