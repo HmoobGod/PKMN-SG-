@@ -1,0 +1,91 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2395,6 +2395,65 @@
+     return SGDoubleNoticeContextInternal(FALSE);
+ }
+ 
++/* Patch157: faint processing reverts an opponent Mega before GiveExp,
++ * but native activeGimmick remains recorded on the party slot. Only the
++ * exact zero-reward EXP printer may use that post-faint identity. */
++bool32 SG157RevertedMegaExp(enum BattlerId printer, u16 id)
++{
++    enum BattlerId foe = gBattlerFainted, actor = gBattlerAttacker;
++    if (!SG_RECONSTRUCTION_NONCHOICE_ENABLED || !SG_RECONSTRUCTION_AUTO_ENABLED
++        || !SGReconstructionDoubleControllers() || gBattleResources == NULL || gBattleStruct == NULL
++        || sSGDoubleNotice.resources != gBattleResources || sSGDoubleNotice.selected != 5
++        || sSGDoubleNotice.turn != gBattleTurnCounter || gBattleOutcome != 0 || gAbsentBattlerFlags
++        || (foe != 1 && foe != 3) || (actor != 0 && actor != 2)
++        || (printer != 0 && printer != 2) || gBattlerTarget != foe
++        || !IsBattlerAlive(0) || !IsBattlerAlive(2) || !IsBattlerAlive(foe ^ 2)
++        || gBattleMons[foe].hp || !gBattleStruct->battlerState[foe].fainted
++        || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
++        || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
++        || gBattleMainFunc != RunBattleScriptCommands_PopCallbacksStack
++        || gBattlescriptCurrInstr != BattleScript_GiveExp + 6 || gBattleScripting.getexpState != 3
++        || gBattleStruct->eventState.faintedAction != FAINTED_ACTIONS_SET_ABSENT_FLAGS
++        || gBattleStruct->eventState.faintedActionBattler != foe
++        /* PrepareStringBattle is a direct printer, not the waitmessage opcode. */
++        || gBattleStruct->battlerExpReward != 0 || gBattleCommunication[MSG_DISPLAY] != 0
++        || gBattleControllerExecFlags != (1u << printer)
++        || gMain.heldKeysRaw || gMain.newKeysRaw || gMain.heldKeys || gMain.newKeys || gMain.newAndRepeatedKeys
++        || sSGDoubleNotice.planLiveMask[0] != 15 || sSGDoubleNotice.planLiveMask[1] != 15
++        || gBattlerPartyIndexes[0] == gBattlerPartyIndexes[2]
++        || gBattlerPartyIndexes[1] == gBattlerPartyIndexes[3]) return FALSE;
++    for (u32 b = 0; b < 4; b++)
++    {
++        if (gBattlerPartyIndexes[b] >= PARTY_SIZE || gBattlerPartyIndexes[b] != sSGDoubleNotice.party[b]
++            || (b != foe && !SGDoubleGimmickAllowed(b))
++            || ((b & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[b]]))) return FALSE;
++    }
++    u32 species = gBattleMons[foe].species;
++    if (species == SPECIES_NONE || species >= NUM_SPECIES || GetActiveGimmick(foe) != GIMMICK_MEGA
++        || IsBattlerMegaEvolved(foe) || gBattleMons[foe].volatiles.transformed
++        || GetBattlerPartyState(foe)->changedSpecies != species
++        || GetMonData(&gEnemyParty[gBattlerPartyIndexes[foe]], MON_DATA_SPECIES) != species
++        || GetMonData(&gEnemyParty[gBattlerPartyIndexes[foe]], MON_DATA_HP) != 0
++        || !(gBattleStruct->givenExpMons & (1u << gBattlerPartyIndexes[foe]))) return FALSE;
++    enum Move move = sSGDoubleNotice.move[actor / 2];
++    if (move == MOVE_NONE || move >= MOVES_COUNT || move != gCurrentMove || IsBattleMoveStatus(move)
++        || sSGDoubleNotice.target[actor / 2] != foe || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED)
++        return FALSE;
++    u32 slot = gBattleStruct->expGetterMonId;
++    if (slot >= PARTY_SIZE || gBattleStruct->expOrderId >= PARTY_SIZE
++        || gBattleStruct->expGettersOrder[gBattleStruct->expOrderId] != slot
++        || gBattleResources->beforeLvlUp == NULL || gBattleStruct->expGetterBattlerId != printer
++        || printer != (gBattlerPartyIndexes[2] == slot ? 2 : 0)) return FALSE;
++    struct Pokemon *mon = &gPlayerParty[slot];
++    if (GetMonData(mon, MON_DATA_SPECIES_OR_EGG) >= NUM_SPECIES || !IsValidForBattle(mon)) return FALSE;
++    const u8 *buffer = gBattleResources->bufferA[printer];
++    if (buffer[0] != CONTROLLER_PRINTSTRING || (buffer[2] | (buffer[3] << 8)) != id) return FALSE;
++    if (id == STRINGID_PKMNGAINEDEXP)
++        return (gBattleStruct->expSentInMons & (1u << slot)) || MonHasItemHoldEffect(mon, HOLD_EFFECT_EXP_SHARE);
++    return id == STRINGID_TEAMGAINEDEXP && slot != gBattlerPartyIndexes[0] && slot != gBattlerPartyIndexes[2]
++        && gBattleStruct->teamGotExpMsgPrinted && !(gBattleStruct->expSentInMons & (1u << slot));
++}
++
+ /* Patch96: burn and poison use the same native DoStatusTurnDmg
+  * tryfaintmon BS_ATTACKER return. The printer is the victim, not the
+  * previous move target. Keep this witness independent of choice/EXP gates. */
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -2327,6 +2327,8 @@
+         && gBattlerPartyIndexes[1] != gBattlerPartyIndexes[3];
+ }
+ 
++extern bool32 SG157RevertedMegaExp(enum BattlerId printer, u16 id);
++
+ static bool32 SGDoubleNonChoicePrinter(enum BattlerId battler, u16 id)
+ {
+     switch (id)
+@@ -2356,9 +2358,11 @@
+             && gBattleScripting.battler == gBattlerFainted
+             && gBattleCommunication[MSG_DISPLAY] == 1;
+     case STRINGID_PKMNGAINEDEXP:
++        if (SG157RevertedMegaExp(battler, id)) return TRUE;
+         return SGReconstructionDoubleExpNotice(3)
+             && battler == gBattleStruct->expGetterBattlerId;
+     case STRINGID_TEAMGAINEDEXP:
++        if (SG157RevertedMegaExp(battler, id)) return TRUE;
+         return SGReconstructionDoubleExpNotice(3)
+             && battler == gBattleStruct->expGetterBattlerId
+             && gBattleStruct->teamGotExpMsgPrinted
