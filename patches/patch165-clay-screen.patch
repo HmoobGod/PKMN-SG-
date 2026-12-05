@@ -1,0 +1,28 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8117,11 +8117,13 @@
+             || SGTacticalTrait(b, ABILITY_OMEGA) || SGTacticalTrait(b, ABILITY_NEUTRALIZING_GAS)
+             || SGTacticalTrait(b, ABILITY_MOLD_BREAKER) || SGTacticalTrait(b, ABILITY_TERAVOLT)
+             || SGTacticalTrait(b, ABILITY_TURBOBLAZE)) return FALSE;
+-        /* Patch162: owned passive Leftovers only; no recovery credited. */
++        /* Patch165: Light Clay on the screen setter affects duration only.
++         * No extra turns or recovery credited in the immediate forecast. */
+         for (u32 i = 0; i < MAX_MON_ITEMS; i++)
+             if (gBattleMons[b].items[i] != ITEM_NONE)
+             {
+-                if (!(IsOnPlayerSide(b) && i == 0 && gBattleMons[b].items[i] == ITEM_LEFTOVERS)) return FALSE;
++                if (!(IsOnPlayerSide(b) && i == 0 && (gBattleMons[b].items[i] == ITEM_LEFTOVERS
++                    || (b == setter && gBattleMons[b].items[i] == ITEM_LIGHT_CLAY)))) return FALSE;
+                 expanded = TRUE;
+             }
+     }
+@@ -8163,7 +8165,8 @@
+     {
+         if (!SGTacticalMovePPAvailable(setter, i)) continue;
+         enum Move m = gBattleMons[setter].moves[i];
+-        if (m == screen) continue;
++        if (m == screen || (m == MOVE_REFLECT && GetMoveEffect(m) == EFFECT_REFLECT)
++            || (m == MOVE_LIGHT_SCREEN && GetMoveEffect(m) == EFFECT_LIGHT_SCREEN)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT
+             || GetMoveTarget(m) != TARGET_SELECTED || GetMoveStrikeCount(m) > 1
+             || !SG133StableActiveType(setter, m)) return FALSE;
