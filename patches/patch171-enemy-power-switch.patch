@@ -1,0 +1,98 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3756,7 +3756,7 @@
+     return FALSE;
+ }
+ #endif
+-static u32 SGTacticalEnemyPower(enum BattlerId actor, enum Move move, enum Type type, u32 power)
++static u32 SG171LegacyEnemyPower(enum BattlerId actor, enum Move move, enum Type type, u32 power)
+ {
+     if (IsOnPlayerSide(actor)) return power;
+     enum BattleMoveEffects effect = GetMoveEffect(move);
+@@ -3800,6 +3800,33 @@
+     return power;
+ }
+ 
++static u32 SGTacticalEnemyPower(enum BattlerId actor, enum Move move, enum Type type, u32 power)
++{
++    power=SG171LegacyEnemyPower(actor,move,type,power);
++    if (IsOnPlayerSide(actor)) return power;
++    /* Patch171: enemy-only native additional-effect and type damage boosts.
++     * Use native move metadata; do not grant the player offensive credit. */
++    if (MoveIsAffectedBySheerForce(move))
++    {
++        if (SGTacticalTrait(actor, ABILITY_SHEER_FORCE))
++            power = SGTacticalScaleThreat(power, 13, 10, 1024);
++        if (SGTacticalTrait(actor, ABILITY_OGRE_FORCE))
++            power = SGTacticalScaleThreat(power, 23, 20, 1024);
++    }
++    if (type == TYPE_STEEL && SGTacticalTrait(actor, ABILITY_STEELWORKER))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (gBattleMons[actor].hp <= gBattleMons[actor].maxHP / 3
++        && ((type == TYPE_FIRE && SGTacticalTrait(actor,ABILITY_BLAZE))
++            || (type == TYPE_WATER && SGTacticalTrait(actor,ABILITY_TORRENT))
++            || (type == TYPE_GRASS && SGTacticalTrait(actor,ABILITY_OVERGROW))
++            || (type == TYPE_BUG && SGTacticalTrait(actor,ABILITY_SWARM))))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    if (type == TYPE_FIRE && gBattleMons[actor].volatiles.flashFireBoosted
++        && SGTacticalTrait(actor,ABILITY_FLASH_FIRE))
++        power = SGTacticalScaleThreat(power, 3, 2, 1024);
++    return power;
++}
++
+ static u32 SGTacticalEnemyAttack(enum BattlerId actor, bool32 physical, u32 attack)
+ {
+     if (IsOnPlayerSide(actor)) return attack;
+@@ -3862,9 +3889,9 @@
+         if (hp && rolls[i] >= hp) count++;
+     return count;
+ }
+-static struct SGTacticalRange SG143DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
++static struct SGTacticalRange SG171DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
+-                            u32 *rolls, bool32 critical, bool32 proposedScreen)
++                            u32 *rolls, bool32 critical, bool32 proposedScreen, bool32 legacyPower)
+ {
+     if (rolls)
+         for (u32 i = 0; i < SG138_ROLL_COUNT; i++) rolls[i] = 0;
+@@ -3955,7 +3982,7 @@
+         || (type == TYPE_GRASS && SGTacticalTrait(foe, ABILITY_SAP_SIPPER))
+         || (modifier <= GetTypeModifier(TYPE_NORMAL, TYPE_NORMAL) && SGTacticalTrait(foe, ABILITY_WONDER_GUARD)))
+         return (struct SGTacticalRange){0};
+-    power = SGTacticalEnemyPower(battler, move, type, power);
++    power = legacyPower ? SG171LegacyEnemyPower(battler,move,type,power) : SGTacticalEnemyPower(battler, move, type, power);
+     atk = SGTacticalEnemyAttack(battler, physical, atk);
+     if (!IsOnPlayerSide(battler))
+     {
+@@ -4024,6 +4051,13 @@
+     };
+ }
+ 
++static struct SGTacticalRange SG143DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
++                            u32 *rolls, bool32 critical, bool32 proposedScreen)
++{
++    return SG171DamageRollsMode(battler,foe,move,ownTypes,foeTypes,power,attackOverride,rolls,critical,proposedScreen,FALSE);
++}
++
+ static struct SGTacticalRange SGTacticalDamageRangePowerAttackRolls(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
+                             u32 *rolls)
+@@ -22590,8 +22624,15 @@
+             enum Move m = gBattleMons[foe].moves[i];
+             if (!SG129Plain(m) || !SG133StableActiveType(foe, m)) return PARTY_SIZE;
+             known = TRUE;
+-            if (SGTacticalDamage(foe, actor, m, ft, own) < gBattleMons[actor].hp) continue;
+-            
++            struct SGTacticalRange threat=SGTacticalDamageRange(foe,actor,m,ft,own);
++            u32 hp=gBattleMons[actor].hp;
++            if (threat.high < hp) continue;
++            /* New ability-aware voluntary switching requires a low-roll
++             * crossover if the old high bound would not have switched.
++             * Keep prior switch admission and full reserve cost unchanged. */
++            if (threat.low < hp && SG171DamageRollsMode(foe,actor,m,ft,own,
++                    SGTacticalMovePower(foe,actor,m),0,NULL,FALSE,FALSE,TRUE).high < hp) continue;
++
+             lethal |= 1u << foe;
+             for (enum BattlerId ally = 0; ally < 4; ally += 2)
+             {
