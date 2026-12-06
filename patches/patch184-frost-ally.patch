@@ -1,0 +1,97 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8808,15 +8808,17 @@
+ {
+     enum BattlerId hitter=setter^2, other=foe^2;
+     bool32 dew = guard == MOVE_LIFE_DEW;
+-    if ((!dew && guard != MOVE_RECOVER && guard != MOVE_SOFT_BOILED && guard != MOVE_SLACK_OFF)
+-        || (dew ? GetMoveEffect(guard)!=EFFECT_LIFE_DEW : !SGTacticalSelfHeal(guard))
+-        || gBattleMons[setter].volatiles.healBlock || (dew && gBattleMons[hitter].volatiles.healBlock)
++    bool32 ally=guard==MOVE_HEAL_PULSE;
++    if ((!dew && !ally && guard != MOVE_RECOVER && guard != MOVE_SOFT_BOILED && guard != MOVE_SLACK_OFF)
++        || (dew ? GetMoveEffect(guard)!=EFFECT_LIFE_DEW : ally ? GetMoveEffect(guard)!=EFFECT_HEAL_PULSE : !SGTacticalSelfHeal(guard))
++        || gBattleMons[setter].volatiles.healBlock || ((dew || ally) && gBattleMons[hitter].volatiles.healBlock)
++        || (ally && (!SGTacticalReachable(setter,hitter,guard) || GetMoveTarget(guard)!=TARGET_SELECTED))
+         || !SGTacticalAllyHealSafe(setter,hitter)
+         || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+         || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || !SG161DropKOAvailable(setter,guard) || !SG161DropKOAvailable(hitter,attack)
+-        || GetBattlerMoveTargetType(setter,guard)!=TARGET_USER
++        || GetBattlerMoveTargetType(setter,guard)!=(ally?TARGET_SELECTED:TARGET_USER)
+         || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
+         || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
+         || !SGTacticalBeforeThreats(setter,other,guard)) return FALSE;
+@@ -8879,7 +8881,7 @@
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
+             || SG144AlternateMayKO(setter,foe,m,ht) || SG144AlternateMayKO(setter,other,m,ht)) return FALSE;
+     }
+-    bool32 poisonContext=FALSE;
++    bool32 poisonContext=FALSE, frostContext=FALSE;
+     for (u32 f=1;f<4;f+=2)
+     {
+         bool32 known=FALSE;
+@@ -8893,13 +8895,17 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->self || !SG175ResidualEffect(e->moveEffect)) return FALSE;
++                if (e->self || !(SG175ResidualEffect(e->moveEffect) || e->moveEffect==MOVE_EFFECT_FROSTBITE)) return FALSE;
++                if (e->moveEffect==MOVE_EFFECT_FROSTBITE) frostContext=TRUE;
+                 if (e->moveEffect==MOVE_EFFECT_POISON || e->moveEffect==MOVE_EFFECT_TOXIC) poisonContext=TRUE;
+             }
+         }
+         if (!known) return FALSE;
+     }
+-    if (poisonContext)
++    /* Frostbite can halve the projected special follow-up damage. Only
++     * admit a physical partner plan; don't rely on future status removal. */
++    if ((ally && !frostContext) || (frostContext && GetMoveCategory(attack)!=DAMAGE_CATEGORY_PHYSICAL)) return FALSE;
++    if (poisonContext || frostContext)
+         for (u32 b=0;b<4;b++)
+             if (SGTacticalTrait(b,ABILITY_SHIELDS_DOWN) || SGTacticalTrait(b,ABILITY_MOLD_BREAKER)
+                 || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_TERAVOLT)) return FALSE;
+@@ -8912,8 +8918,8 @@
+         u32 hp=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
+         /* New poison plans must not leave the stronger threat alive
+          * when the alternate timely knockout is already viable. */
+-        if (poisonContext && remaining>removed) return FALSE;
+-        u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
++        if ((poisonContext || frostContext) && remaining>removed) return FALSE;
++        u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : ally ? (v==hitter ? gBattleMons[v].maxHP/2 : 0) : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         /* Current attack cost already includes Life Orb. Reserve a second
+          * payment for the projected follow-up; never credit item healing. */
+@@ -8930,7 +8936,7 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (SG175ResidualEffect(e->moveEffect) && !e->self && !e->onlyIfTargetRaisedStats
++                if ((SG175ResidualEffect(e->moveEffect) || e->moveEffect==MOVE_EFFECT_FROSTBITE) && !e->self && !e->onlyIfTargetRaisedStats
+                     && !e->onChargeTurnOnly && !e->preAttackEffect
+                     && (!e->chance || !SGTacticalTrait(other,ABILITY_SHEER_FORCE)))
+                 {
+@@ -8943,7 +8949,7 @@
+                      * bound; residual-only risk is left to the existing policy.
+                      * Still charge the full first native toxic tick. */
+                     if (hit+cost+burn>=hp && healed>hp
+-                        && (e->moveEffect!=MOVE_EFFECT_TOXIC || hit+cost>=hp))
++                        && ((e->moveEffect!=MOVE_EFFECT_TOXIC && e->moveEffect!=MOVE_EFFECT_FROSTBITE) || hit+cost>=hp))
+                     {
+                         u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
+                         if (critical+cost+burn>=healed)
+@@ -10083,11 +10089,12 @@
+                     {
+                         enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                         u8 mine=battler==h?i:j;
++                        enum BattlerId recipient=guard==MOVE_HEAL_PULSE?h^2:h;
+                         if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:guard)
+-                                || prior->target!=(battler==h?f:h)))) continue;
++                                || prior->target!=(battler==h?f:recipient)))) continue;
+                         if (SG174BurnHealKO(h,f,guard,attack))
+-                        { bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected; }
++                        { bestSlot=mine;bestTarget=battler==h?recipient:f;goto sg137_selected; }
+                     }
+     /* An adequate self heal plus the real partner KO is preferable to
+      * a forecast-fatal quarter heal. Match the other actor's receipt. */
