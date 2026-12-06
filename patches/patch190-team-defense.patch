@@ -1,0 +1,87 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8394,6 +8394,7 @@
+     /* Patch158: reuse the exact same ordinary and conditional risk bounds
+      * for a single-category Special Attack drop; never credit both categories. */
+     bool32 physical = a != 0;
++    bool32 mixed = FALSE;
+     if (physical == (sp != 0) || SGDoubleLiveMask() != 15 || gBattlersCount != 4
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
+         /* Patch159: a healthy owned reserve does not invalidate immediate
+@@ -8436,11 +8437,30 @@
+                 /* Patch170: the timely removed foe need not share the surviving
+                  * threat's offensive category. Only the surviving foe is
+                  * passed to the lowered-stat conditional risk model. */
+-                || ((!damaging || !physical || f == other) && (physical ? !IsBattleMovePhysical(m) : !IsBattleMoveSpecial(m))) || GetMoveStrikeCount(m) > 1
++                || ((f == other || (damaging && !physical) || risk) && (physical ? !IsBattleMovePhysical(m) : !IsBattleMoveSpecial(m))) || GetMoveStrikeCount(m) > 1
+                 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)
+                 || SGTacticalRecoveryEarly(setter,f,drop,m)) return FALSE;
+         }
+         if (!known) return FALSE;
++        if (!damaging && f==foe)
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++                if (SGTacticalEnemyMoveAvailable(f,j) && (physical ? !IsBattleMovePhysical(gBattleMons[f].moves[j]) : !IsBattleMoveSpecial(gBattleMons[f].moves[j]))) mixed=TRUE;
++    }
++    /* A different-category foe is harmless only if its actual timely KO
++     * removes it; budget the surviving foe and a distinct follow-up KO. */
++    if (mixed)
++    {
++        struct SGTacticalPlan next={attack,other};
++        if (!SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++            || SG143Accuracy(hitter,other,attack)!=100 || SG143Trait(foe,ABILITY_VICTORY_STAR)
++            || SG143Trait(foe,ABILITY_TRUESHOT_AURA)) return FALSE;
++        bool32 enoughPP=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
++        if (!enoughPP) return FALSE;
++        for (u32 f=1;f<4;f+=2)
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++                if (SGTacticalEnemyMoveAvailable(f,j) && GetMoveAdditionalEffectCount(gBattleMons[f].moves[j])) return FALSE;
+     }
+     GetBattlerTypes(setter,FALSE,types);
+     for (u32 j = 0; j < MAX_MON_MOVES; j++)
+@@ -8466,8 +8486,9 @@
+             }
+         }
+     }
+-    bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = risk != NULL;
++    bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = risk != NULL, alternateLethal = FALSE;
+     u32 beforeWorst=0, afterWorst=0, afterBest=10000, riskGain=0;
++    u32 alternatePressure=0, chosenPressure=0;
+     u32 lowered=SGTacticalLoweredOffense(other,physical ? STAT_ATK : STAT_SPATK,physical ? a : sp);
+     /* Do not assume a removed foe's ally-dependent bonus persists or vanishes. */
+     if (SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
+@@ -8489,11 +8510,24 @@
+             ordinarySafe=FALSE;
+         }
+         if (fixed + remaining + cost >= hp && impact.after[k] < remaining) rescue=TRUE;
+-        if (damaging)
++        if (mixed)
++        {
++            u32 nextCost=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp):0;
++            /* Compare swapped direct KO order across the team. Each
++             * chosen victim must survive its own bound, and at least
++             * one alternate victim would face lethal ordinary damage. */
++            if (fixed+impact.after[k]+cost+nextCost>=hp) return FALSE;
++            if (fixed+removed+nextCost>=hp) alternateLethal=TRUE;
++            alternatePressure+=removed;
++            chosenPressure+=impact.after[k];
++            cost+=nextCost;
++        }
++        if (damaging || mixed)
+         {
+             u32 before=0, after=0;
+             if (gBattleMons[other].statStages[physical?STAT_ATK:STAT_SPATK]!=DEFAULT_STAT_STAGE
+                 || SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
++                || (mixed && ((physical && SGTacticalTrait(other,ABILITY_HYPER_CUTTER)) || SG143Accuracy(setter,other,drop)!=100))
+                 || fixed+cost>=hp || !SG153DropRisk(other,v,hp-fixed-cost,lowered,&before,&after)
+                 || after>before || after>5000) return FALSE;
+         }
+@@ -8507,6 +8541,7 @@
+     /* Preserve Patch152 ordinary-safe admissions. For borderline cases,
+      * allow only a materially reduced modeled risk <=50% for each ally,
+      * and only when the unmitigated worst risk is at least 75%. */
++    if (mixed && (!alternateLethal || chosenPressure>=alternatePressure)) return FALSE;
+     if (ordinarySafe) return risk == NULL && rescue;
+     if (!risk || !rescue || !riskValid || beforeWorst<7500 || afterWorst>5000 || riskGain<2500) return FALSE;
+     *risk=afterWorst*10001+afterBest;
