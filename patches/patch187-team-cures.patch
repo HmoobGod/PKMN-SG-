@@ -1,0 +1,63 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8677,10 +8677,11 @@
+ static bool32 SG173BurnKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
+ {
+     enum BattlerId hitter=setter^2, other=foe^2;
+-    /* Native Aromatherapy clears both active owned statuses. Only admit
+-     * existing toxic with a direct-survivable hit and timely two KOs. */
+-    bool32 cure=guard==MOVE_AROMATHERAPY;
+-    bool32 toxic=FALSE;
++    /* Native party cure: residual status only, no forecast credit for
++     * restored attack damage or status-dependent traits. */
++    bool32 bell=guard==MOVE_HEAL_BELL;
++    bool32 cure=guard==MOVE_AROMATHERAPY || bell;
++    bool32 curable=FALSE;
+     if ((!cure && (guard!=MOVE_SAFEGUARD || GetMoveEffect(guard)!=EFFECT_SAFEGUARD))
+         || (cure && GetMoveEffect(guard)!=EFFECT_HEAL_BELL)
+         || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+@@ -8694,13 +8695,22 @@
+     for (u32 b=0;b<4;b++)
+     {
+         u32 status=gBattleMons[b].status1;
+-        if (cure && status && IsOnPlayerSide(b) && (status & STATUS1_TOXIC_POISON)
+-            && !(status & ~(STATUS1_TOXIC_POISON | STATUS1_TOXIC_COUNTER)))
++        if (cure && status && IsOnPlayerSide(b)
++            && (status==STATUS1_POISON || status==STATUS1_BURN || status==STATUS1_FROSTBITE
++                || ((status & STATUS1_TOXIC_POISON)
++                    && !(status & ~(STATUS1_TOXIC_POISON | STATUS1_TOXIC_COUNTER)))))
+         {
+             if (SGTacticalTrait(b,ABILITY_TOXIC_BOOST) || SGTacticalTrait(b,ABILITY_GUTS)
+                 || SGTacticalTrait(b,ABILITY_QUICK_FEET) || SGTacticalTrait(b,ABILITY_MARVEL_SCALE)
+-                || SGTacticalTrait(b,ABILITY_POISON_HEAL)) return FALSE;
+-            toxic=TRUE;
++                || SGTacticalTrait(b,ABILITY_POISON_HEAL) || SGTacticalTrait(b,ABILITY_FLARE_BOOST)) return FALSE;
++            if (bell && SGTacticalTrait(b,ABILITY_SOUNDPROOF)
++                && GetConfig(B_HEAL_BELL_SOUNDPROOF)!=GEN_5
++                && (b!=setter || GetConfig(B_HEAL_BELL_SOUNDPROOF)<GEN_8)) return FALSE;
++            /* Do not credit offensive restoration; preserve the current
++             * attack category and its forecast. */
++            if (b==hitter && ((status==STATUS1_BURN && IsBattleMovePhysical(attack))
++                || (status==STATUS1_FROSTBITE && IsBattleMoveSpecial(attack)))) return FALSE;
++            curable=TRUE;
+         }
+         else if (status) return FALSE;
+         if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b)
+@@ -8713,7 +8723,7 @@
+             || SGTacticalTrait(b,ABILITY_INFILTRATOR) || SGTacticalTrait(b,ABILITY_VOIDTOUCH)) return FALSE;
+         for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
+     }
+-    if (cure && (!toxic || SG143Trait(foe,ABILITY_VICTORY_STAR)
++    if (cure && (!curable || SG143Trait(foe,ABILITY_VICTORY_STAR)
+         || SG143Trait(foe,ABILITY_TRUESHOT_AURA))) return FALSE;
+     struct SGTacticalPlan p={attack,foe},next={attack,other};
+     if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
+@@ -10119,7 +10129,7 @@
+                     {
+                         enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                         u8 mine=battler==h?i:j;
+-                        if ((guard!=MOVE_SAFEGUARD && guard!=MOVE_AROMATHERAPY) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        if ((guard!=MOVE_SAFEGUARD && guard!=MOVE_AROMATHERAPY && guard!=MOVE_HEAL_BELL) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:guard)
+                                 || prior->target!=(battler==h?f:h)))) continue;
+                         if (SG173BurnKO(h,f,guard,attack))
