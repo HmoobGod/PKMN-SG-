@@ -1,0 +1,110 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8237,6 +8237,10 @@
+     u32 low = SGTacticalPartnerHit(setter, foe, &p);
+     if (!SGTacticalTimelyCoverage(hitter, foe, attack, low, FALSE)
+         || SG143Accuracy(hitter, foe, attack) != 100) return FALSE;
++    /* Compare recognized single-category status alternatives. Unknown
++     * alternatives still veto; no assumed screen benefit on critical hits. */
++    struct SGTacticalDropImpact rivals[2][2]={0};
++    u32 rivalCount=0;
+     enum Type st[3]; GetBattlerTypes(setter, FALSE, st);
+     for (u32 i = 0; i < MAX_MON_MOVES; i++)
+     {
+@@ -8244,6 +8248,18 @@
+         enum Move m = gBattleMons[setter].moves[i];
+         if (m == screen || (m == MOVE_REFLECT && GetMoveEffect(m) == EFFECT_REFLECT)
+             || (m == MOVE_LIGHT_SCREEN && GetMoveEffect(m) == EFFECT_LIGHT_SCREEN)) continue;
++        if (IsBattleMoveStatus(m) && !borderlineRisk)
++        {
++            int ra,rs; SGTacticalDropSteps(m,&ra,&rs);
++            if (rivalCount>=2 || (ra!=0)==(rs!=0) || !SG161DropKOAvailable(setter,m)
++                || GetBattlerMoveTargetType(setter,m)!=TARGET_SELECTED || GetMoveTarget(m)!=TARGET_SELECTED) return FALSE;
++            /* Favor rival debuffs by not requiring their target to be legal
++             * beyond the bounded impact model. If unknown, withhold override. */
++            for (u32 f=1;f<4;f+=2)
++                if (!SG167DropImpactMode(setter,f,m,&rivals[rivalCount][f/2],ra,rs)) return FALSE;
++            rivalCount++;
++            continue;
++        }
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT
+             || GetMoveTarget(m) != TARGET_SELECTED || GetMoveStrikeCount(m) > 1
+             || !SG133StableActiveType(setter, m)) return FALSE;
+@@ -8262,6 +8278,29 @@
+         for (u32 f = 1; f < 4; f += 2)
+             if (SG144AlternateMayKO(setter, f, m, st)) return FALSE;
+     }
++    if (rivalCount)
++    {
++        struct SGTacticalPlan next={attack,other};
++        bool32 pp=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
++        if (!pp || CountUsablePartyMons(1) || SG143Trait(foe,ABILITY_VICTORY_STAR)
++            || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
++            || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++            || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
++        for (u32 f=1;f<4;f+=2)
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++                if (SGTacticalEnemyMoveAvailable(f,j))
++                {
++                    enum Move m=gBattleMons[f].moves[j];
++                    /* A modeled lethal rival must not depend on an unreliable
++                     * attack connecting. Preserve the prior planner otherwise. */
++                    if (GetMoveAdditionalEffectCount(m) || SG143Accuracy(f,0,m)!=100
++                        || SG143Accuracy(f,2,m)!=100) return FALSE;
++                }
++    }
++    u32 chosen=0, rivalPressure[2][2]={0};
++    bool32 rivalLethal[2][2]={0};
+     bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = borderlineRisk != NULL;
+     u32 beforeWorst=0, afterWorst=0, afterBest=10000, gain=0;
+     for (u32 v = 0; v < 4; v += 2)
+@@ -8277,6 +8316,37 @@
+                                : max(o.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), o.special) + 1);
+         u32 reducedRemoved = physical ? max(t.special, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.physical) + 1)
+                                       : max(t.physical, uq4_12_multiply_by_int_half_down(UQ_4_12(0.667), t.special) + 1);
++        if (rivalCount)
++        {
++            u32 nextCost=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp):0;
++            if (fixed+reduced+cost+nextCost>=hp) return FALSE;
++            chosen+=reduced;
++            for (u32 r=0;r<rivalCount;r++)
++                for (u32 f=1;f<4;f+=2)
++                {
++                    u32 k=v/2, raw=f==foe?removed:remaining;
++                    if (rivals[r][f/2].before[k]!=raw) return FALSE;
++                    u32 d=rivals[r][f/2].after[k];
++                    /* A timely rival KO leaves exactly one ordinary hit.
++                     * Credit an intact native Aura Shield to that rival only;
++                     * do not spend it in the live state or on the chosen plan. */
++                    if (!fixed && SG143Trait(v,ABILITY_AURA_SHIELD)
++                        && gBattleMons[v].volatiles.auraShieldState==0) d=0;
++                    rivalPressure[r][f/2]+=d;
++                    /* Optimistically ignore attack costs for alternative. */
++                    if (fixed+d>=hp) rivalLethal[r][f/2]=TRUE;
++                }
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++                enum Move m=gBattleMons[other].moves[j];
++                struct SG143Odds odds=SG143CritOdds(other,v,m);
++                if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator
++                    || !SGTacticalMovePower(other,v,m)) return FALSE;
++                if (SG144RiskUnits(SG143ScreenKOWeight(other,v,m,hp-fixed-cost-nextCost,
++                    physical==IsBattleMovePhysical(m),odds,SG143Accuracy(other,v,m)),odds)>5000) return FALSE;
++            }
++        }
+         if (fixed + reduced + cost >= hp)
+         {
+             if (!borderlineRisk) return FALSE;
+@@ -8305,6 +8375,9 @@
+             afterBest=min(afterBest,after);gain=max(gain,before-after);
+         }
+     }
++    for (u32 r=0;r<rivalCount;r++)
++        for (u32 f=0;f<2;f++)
++            if (!rivalLethal[r][f] || chosen>=rivalPressure[r][f]) return FALSE;
+     if (!borderlineRisk) return rescue;
+     /* Same risk bounds as Patch153. No benefit to the critical branch,
+      * no assumed target frequencies, no guarantee of actual damage. */
