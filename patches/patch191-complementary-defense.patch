@@ -1,0 +1,43 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8395,6 +8395,8 @@
+      * for a single-category Special Attack drop; never credit both categories. */
+     bool32 physical = a != 0;
+     bool32 mixed = FALSE;
++    struct SGTacticalDropImpact rival={0};
++    bool32 rivalDrop=FALSE;
+     if (physical == (sp != 0) || SGDoubleLiveMask() != 15 || gBattlersCount != 4
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
+         /* Patch159: a healthy owned reserve does not invalidate immediate
+@@ -8467,6 +8469,18 @@
+     {
+         enum Move m = gBattleMons[setter].moves[j];
+         if (!SGTacticalMovePPAvailable(setter,j) || (m == drop && !damaging)) continue;
++        /* A known complementary physical drop may be a better plan than
++         * special suppression. Evaluate its reduced threat on the rival
++         * surviving foe, never admit an unknown status alternative. */
++        if (mixed && !physical && !damaging && IsBattleMoveStatus(m))
++        {
++            int ra,rs; SGTacticalDropSteps(m,&ra,&rs);
++            if (!ra || rs || rivalDrop || !SG161DropKOAvailable(setter,m)
++                || GetBattlerMoveTargetType(setter,m)!=TARGET_SELECTED || GetMoveTarget(m)!=TARGET_SELECTED
++                || !SG167DropImpactMode(setter,foe,m,&rival,ra,rs)) return FALSE;
++            rivalDrop=TRUE;
++            continue;
++        }
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
+             || GetMoveStrikeCount(m) > 1 || !SG133StableActiveType(setter,m)) return FALSE;
+         for (u32 f = 1; f < 4; f += 2)
+@@ -8517,8 +8531,10 @@
+              * chosen victim must survive its own bound, and at least
+              * one alternate victim would face lethal ordinary damage. */
+             if (fixed+impact.after[k]+cost+nextCost>=hp) return FALSE;
+-            if (fixed+removed+nextCost>=hp) alternateLethal=TRUE;
+-            alternatePressure+=removed;
++            u32 alternate=rivalDrop?rival.after[k]:removed;
++            if (rivalDrop && rival.before[k]!=removed) return FALSE;
++            if (fixed+alternate+nextCost>=hp) alternateLethal=TRUE;
++            alternatePressure+=alternate;
+             chosenPressure+=impact.after[k];
+             cost+=nextCost;
+         }
