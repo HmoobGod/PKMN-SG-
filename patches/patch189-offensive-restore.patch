@@ -1,0 +1,98 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -3889,9 +3889,9 @@
+         if (hp && rolls[i] >= hp) count++;
+     return count;
+ }
+-static struct SGTacticalRange SG171DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
++static struct SGTacticalRange SG189DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
+-                            u32 *rolls, bool32 critical, bool32 proposedScreen, bool32 legacyPower)
++                            u32 *rolls, bool32 critical, bool32 proposedScreen, bool32 legacyPower, bool32 cured)
+ {
+     if (rolls)
+         for (u32 i = 0; i < SG138_ROLL_COUNT; i++) rolls[i] = 0;
+@@ -4017,7 +4017,7 @@
+         || (type == TYPE_DRAGON && SGTacticalTrait(battler, ABILITY_LIKE_A_DRAGON))
+         ? (SGTacticalTrait(battler, ABILITY_ADAPTABILITY) ? UQ_4_12(2.0) : UQ_4_12(1.5)) : UQ_4_12(1.0);
+     uq4_12_t ailment = UQ_4_12(1.0), screen = UQ_4_12(1.0);
+-    if ((GetConfig(B_BURN_FACADE_DMG) < GEN_6 || effect != EFFECT_FACADE)
++    if (!cured && (GetConfig(B_BURN_FACADE_DMG) < GEN_6 || effect != EFFECT_FACADE)
+         && ((physical && (gBattleMons[battler].status1 & STATUS1_BURN)
+              && !SGTacticalTrait(battler, ABILITY_GUTS))
+             || (!physical && (gBattleMons[battler].status1 & STATUS1_FROSTBITE))))
+@@ -4051,6 +4051,14 @@
+     };
+ }
+ 
++/* The old forecast never assumes a future cure. */
++static struct SGTacticalRange SG171DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
++                            const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
++                            u32 *rolls, bool32 critical, bool32 proposedScreen, bool32 legacyPower)
++{
++    return SG189DamageRollsMode(battler,foe,move,ownTypes,foeTypes,power,attackOverride,rolls,critical,proposedScreen,legacyPower,FALSE);
++}
++
+ static struct SGTacticalRange SG143DamageRollsMode(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const enum Type ownTypes[3], const enum Type foeTypes[3], u32 power, u32 attackOverride,
+                             u32 *rolls, bool32 critical, bool32 proposedScreen)
+@@ -8683,7 +8691,7 @@
+     /* Hybrid native party recovery: quarter HP for each active ally. */
+     bool32 hybrid=guard==MOVE_JUNGLE_HEALING || guard==MOVE_LUNAR_BLESSING;
+     bool32 cure=guard==MOVE_AROMATHERAPY || bell || hybrid;
+-    bool32 curable=FALSE;
++    bool32 curable=FALSE, restore=FALSE;
+     if ((!cure && (guard!=MOVE_SAFEGUARD || GetMoveEffect(guard)!=EFFECT_SAFEGUARD))
+         || (cure && GetMoveEffect(guard)!=(hybrid?EFFECT_JUNGLE_HEALING:EFFECT_HEAL_BELL))
+         || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+@@ -8710,10 +8718,10 @@
+             if (bell && SGTacticalTrait(b,ABILITY_SOUNDPROOF)
+                 && GetConfig(B_HEAL_BELL_SOUNDPROOF)!=GEN_5
+                 && (b!=setter || GetConfig(B_HEAL_BELL_SOUNDPROOF)<GEN_8)) return FALSE;
+-            /* Do not credit offensive restoration; preserve the current
+-             * attack category and its forecast. */
++            /* Restoration is a separate read-only forecast and requires
++             * a strictly earlier native cure. */
+             if (b==hitter && ((status==STATUS1_BURN && IsBattleMovePhysical(attack))
+-                || (status==STATUS1_FROSTBITE && IsBattleMoveSpecial(attack)))) return FALSE;
++                || (status==STATUS1_FROSTBITE && IsBattleMoveSpecial(attack)))) restore=TRUE;
+             curable=TRUE;
+         }
+         else if (status) return FALSE;
+@@ -8730,8 +8738,26 @@
+     if (cure && (!curable || SG143Trait(foe,ABILITY_VICTORY_STAR)
+         || SG143Trait(foe,ABILITY_TRUESHOT_AURA))) return FALSE;
+     struct SGTacticalPlan p={attack,foe},next={attack,other};
+-    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
+-        || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++    u32 low=SGTacticalPartnerHit(setter,foe,&p), nextLow=SGTacticalPartnerHit(setter,other,&next);
++    if (restore)
++    {
++        if (!low || !nextLow || SGTacticalRecoveryEarly(setter,hitter,guard,attack)
++            || !SGTacticalAllyHealSafe(setter,hitter)
++            || SGTacticalTrait(hitter,ABILITY_HAUNTED) || SGTacticalTrait(hitter,ABILITY_COMATOSE)
++            || SGTacticalTrait(hitter,ABILITY_ADAPTABILITY) || SGTacticalTrait(hitter,ABILITY_TINTED_LENS)
++            || SGTacticalTrait(hitter,ABILITY_NEUROFORCE) || SGTacticalTrait(hitter,ABILITY_LIKE_A_DRAGON)
++            || SGTacticalTrait(hitter,ABILITY_OVERGROW) || SGTacticalTrait(hitter,ABILITY_BLAZE)
++            || SGTacticalTrait(hitter,ABILITY_TORRENT) || SGTacticalTrait(hitter,ABILITY_SWARM)
++            || SGTacticalTrait(hitter,ABILITY_DEFEATIST) || SGTacticalTrait(hitter,ABILITY_TIDAL_DEITY)) return FALSE;
++        enum Type ht[3],ft[3],ot[3];GetBattlerTypes(hitter,FALSE,ht);GetBattlerTypes(foe,FALSE,ft);GetBattlerTypes(other,FALSE,ot);
++        /* Require a real low-roll KO crossover on the immediate target.
++         * Skip only the native ailment multiplier, never write status. */
++        if (low>=SGTacticalFocusHP(foe)) return FALSE;
++        low=SG189DamageRollsMode(hitter,foe,attack,ht,ft,SGTacticalMovePower(hitter,foe,attack),0,NULL,FALSE,FALSE,FALSE,TRUE).low;
++        nextLow=SG189DamageRollsMode(hitter,other,attack,ht,ot,SGTacticalMovePower(hitter,other,attack),0,NULL,FALSE,FALSE,FALSE,TRUE).low;
++    }
++    if (!SGTacticalTimelyCoverage(hitter,foe,attack,low,FALSE)
++        || !SGTacticalTimelyCoverage(hitter,other,attack,nextLow,FALSE)
+         || SG143Accuracy(hitter,foe,attack)!=100 || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
+     bool32 enoughPP=FALSE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
+@@ -8782,6 +8808,7 @@
+             if (!t.known || !o.known || full>=65535 || full!=removed+remaining+tick
+                 || remaining+cost+nextCost>=after) return FALSE;
+             if ((tick || (hybrid && after>hp)) && remaining+cost+tick>=hp) rescue=TRUE;
++            if (restore && removed && full+cost>=hp) rescue=TRUE;
+             for (u32 j=0;j<MAX_MON_MOVES;j++)
+             {
+                 if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
