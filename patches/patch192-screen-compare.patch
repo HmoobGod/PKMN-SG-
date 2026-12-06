@@ -1,0 +1,65 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8397,6 +8397,7 @@
+     bool32 mixed = FALSE;
+     struct SGTacticalDropImpact rival={0};
+     bool32 rivalDrop=FALSE;
++    enum Move rivalScreen=MOVE_NONE;
+     if (physical == (sp != 0) || SGDoubleLiveMask() != 15 || gBattlersCount != 4
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattleWeather || gFieldStatuses
+         /* Patch159: a healthy owned reserve does not invalidate immediate
+@@ -8474,6 +8475,16 @@
+          * surviving foe, never admit an unknown status alternative. */
+         if (mixed && !physical && !damaging && IsBattleMoveStatus(m))
+         {
++            /* Compare a known screen as an optimistic rival in BOTH KO orders.
++             * Never credit it to the chosen drop or assume it must be used. */
++            if (m==MOVE_REFLECT || m==MOVE_LIGHT_SCREEN)
++            {
++                if (rivalScreen!=MOVE_NONE || !SG161DropKOAvailable(setter,m)
++                    || GetMoveEffect(m)!=(m==MOVE_REFLECT?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN)
++                    || GetBattlerMoveTargetType(setter,m)!=TARGET_USER) return FALSE;
++                rivalScreen=m;
++                continue;
++            }
+             int ra,rs; SGTacticalDropSteps(m,&ra,&rs);
+             if (!ra || rs || rivalDrop || !SG161DropKOAvailable(setter,m)
+                 || GetBattlerMoveTargetType(setter,m)!=TARGET_SELECTED || GetMoveTarget(m)!=TARGET_SELECTED
+@@ -8502,7 +8513,8 @@
+     }
+     bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = risk != NULL, alternateLethal = FALSE;
+     u32 beforeWorst=0, afterWorst=0, afterBest=10000, riskGain=0;
+-    u32 alternatePressure=0, chosenPressure=0;
++    u32 alternatePressure=0, chosenPressure=0, screenSame=0, screenSwap=0;
++    bool32 screenSameLethal=FALSE, screenSwapLethal=FALSE;
+     u32 lowered=SGTacticalLoweredOffense(other,physical ? STAT_ATK : STAT_SPATK,physical ? a : sp);
+     /* Do not assume a removed foe's ally-dependent bonus persists or vanishes. */
+     if (SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
+@@ -8536,6 +8548,18 @@
+             if (fixed+alternate+nextCost>=hp) alternateLethal=TRUE;
+             alternatePressure+=alternate;
+             chosenPressure+=impact.after[k];
++            if (rivalScreen!=MOVE_NONE)
++            {
++                /* Screen is only a rival forecast. Favor the screen: assume
++                 * it is timely and unbroken, and use the smaller rounded
++                 * ordinary damage bound, with no critical damage credit. */
++                u32 same=rivalScreen==MOVE_LIGHT_SCREEN ? remaining*2/3:remaining;
++                u32 swap=rivalScreen==MOVE_REFLECT ? max(t.physical*2/3,t.special)
++                                                  : max(t.physical,t.special*2/3);
++                if (fixed+same+cost+nextCost>=hp) screenSameLethal=TRUE;
++                if (fixed+swap+nextCost>=hp) screenSwapLethal=TRUE;
++                screenSame+=same;screenSwap+=swap;
++            }
+             cost+=nextCost;
+         }
+         if (damaging || mixed)
+@@ -8558,6 +8582,8 @@
+      * allow only a materially reduced modeled risk <=50% for each ally,
+      * and only when the unmitigated worst risk is at least 75%. */
+     if (mixed && (!alternateLethal || chosenPressure>=alternatePressure)) return FALSE;
++    if (rivalScreen!=MOVE_NONE && (!screenSameLethal || !screenSwapLethal
++        || chosenPressure>=screenSame || chosenPressure>=screenSwap)) return FALSE;
+     if (ordinarySafe) return risk == NULL && rescue;
+     if (!risk || !rescue || !riskValid || beforeWorst<7500 || afterWorst>5000 || riskGain<2500) return FALSE;
+     *risk=afterWorst*10001+afterBest;
