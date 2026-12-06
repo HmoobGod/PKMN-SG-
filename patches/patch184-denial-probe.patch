@@ -1,0 +1,161 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8584,6 +8584,17 @@
+  * legal alternative attack after Disable (or the actual last attack after
+  * Encore); reserve twice its ordinary damage for conditional critical risk.
+  * No future status duration or chosen enemy action is assumed. */
++/* Lab-only native denial rejection probe. No game-state or RNG mutation;
++ * the mGBA debug port receives a record when an actual Encore candidate fails.
++ * The uninstrumented result is returned unchanged. */
++#include "gba/isagbprint.h"
++static void SG184DenialProbe(enum BattlerId helper, enum BattlerId foe, enum Move deny, enum Move attack, u32 reason)
++{
++    if (deny!=MOVE_ENCORE || !gBattleTurnCounter || attack==MOVE_NONE || helper>=4 || foe>=4) return;
++    if (MgbaOpen())
++        MgbaPrintf(MGBA_LOG_WARN,"SG184 %u %u %u %u %u %u",gBattleTurnCounter,helper,foe,attack,gLastMoves[foe^2],reason);
++}
++#define SG184_FAIL(n) do { SG184DenialProbe(helper,foe,deny,attack,n); return FALSE; } while (0)
+ static bool32 SG168DenialKO(enum BattlerId helper, enum BattlerId foe, enum Move deny, enum Move attack)
+ {
+     enum BattlerId hitter=helper^2, other=foe^2;
+@@ -8597,31 +8608,53 @@
+         && !SGTacticalSideTrait(other,ABILITY_AROMA_VEIL)
+         && !SGTacticalHeld(other,HOLD_EFFECT_MENTAL_HERB)
+         && GetMoveTarget(locked)==TARGET_USER;
+-    if (!gBattleTurnCounter || (deny!=MOVE_DISABLE && deny!=MOVE_ENCORE)
+-        || (!setup && !SGTacticalDenial(helper,other,deny))
+-        || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+-        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
+-        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+-        || !SG161DropKOAvailable(helper,deny) || !SG161DropKOAvailable(hitter,attack)
+-        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
+-        || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
+-        || SGTacticalAccuracy(helper,other,deny)!=100 || SGTacticalRedirectRisk(helper,other,deny)
+-        || !SGTacticalBeforeThreats(helper,other,deny) || GetMoveTarget(deny)!=TARGET_SELECTED
+-        || GetBattlerMoveTargetType(helper,deny)!=TARGET_SELECTED) return FALSE;
++    if (!gBattleTurnCounter) SG184_FAIL(1);
++    if ((deny!=MOVE_DISABLE && deny!=MOVE_ENCORE)) SG184_FAIL(2);
++    if ((!setup && !SGTacticalDenial(helper,other,deny))) SG184_FAIL(3);
++    if (SGDoubleLiveMask()!=15) SG184_FAIL(4);
++    if (gBattlersCount!=4) SG184_FAIL(5);
++    if (!(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)) SG184_FAIL(6);
++    if (!IsOnPlayerSide(helper)) SG184_FAIL(7);
++    if (IsOnPlayerSide(foe)) SG184_FAIL(8);
++    if (CountUsablePartyMons(1)) SG184_FAIL(9);
++    if (gBattleWeather) SG184_FAIL(10);
++    if (gFieldStatuses) SG184_FAIL(11);
++    if (gSideStatuses[0]) SG184_FAIL(12);
++    if (gSideStatuses[1]) SG184_FAIL(13);
++    if (!SG161DropKOAvailable(helper,deny)) SG184_FAIL(14);
++    if (!SG161DropKOAvailable(hitter,attack)) SG184_FAIL(15);
++    if (GetMoveEffect(attack)!=EFFECT_HIT) SG184_FAIL(16);
++    if (GetMoveTarget(attack)!=TARGET_SELECTED) SG184_FAIL(17);
++    if (GetMoveStrikeCount(attack)>1) SG184_FAIL(18);
++    if (!SG133StableActiveType(hitter,attack)) SG184_FAIL(19);
++    if (SGTacticalAccuracy(helper,other,deny)!=100) SG184_FAIL(20);
++    if (SGTacticalRedirectRisk(helper,other,deny)) SG184_FAIL(21);
++    if (!SGTacticalBeforeThreats(helper,other,deny)) SG184_FAIL(22);
++    if (GetMoveTarget(deny)!=TARGET_SELECTED) SG184_FAIL(23);
++    if (GetBattlerMoveTargetType(helper,deny)!=TARGET_SELECTED) SG184_FAIL(24);
++
+     for (u32 b=0;b<4;b++)
+     {
+-        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
+-            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
+-            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
+-            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
+-            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
+-            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
+-            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
+-            || (setup && (SGTacticalTrait(b,ABILITY_DANCER) || SGTacticalTrait(b,ABILITY_OPPORTUNIST)
+-                || SGTacticalTrait(b,ABILITY_CONTRARY) || SGTacticalTrait(b,ABILITY_SIMPLE)))) return FALSE;
++        if (!SGDoubleGimmickAllowed(b)) SG184_FAIL(300+b);
++        if (SG140OrderUncertain(b)) SG184_FAIL(304+b);
++        if (gBattleMons[b].status1) SG184_FAIL(308+b);
++        if (gBattleMons[b].volatiles.confusionTurns) SG184_FAIL(312+b);
++        if (gBattleMons[b].volatiles.gastroAcid) SG184_FAIL(316+b);
++        if (gBattleMons[b].volatiles.overwrittenAbility) SG184_FAIL(320+b);
++        if (gBattleMons[b].volatiles.substitute) SG184_FAIL(324+b);
++        if (gBattleMons[b].volatiles.transformed) SG184_FAIL(328+b);
++        if (gBattleMons[b].volatiles.imprison) SG184_FAIL(332+b);
++        if (gBattleMons[b].volatiles.multipleTurns) SG184_FAIL(336+b);
++        if (gBattleMons[b].volatiles.rechargeTimer) SG184_FAIL(340+b);
++        if (gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE) SG184_FAIL(344+b);
++        if (SGTacticalTrait(b,ABILITY_OMEGA)) SG184_FAIL(348+b);
++        if (SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)) SG184_FAIL(352+b);
++        if ((setup && (SGTacticalTrait(b,ABILITY_DANCER) || SGTacticalTrait(b,ABILITY_OPPORTUNIST)
++                || SGTacticalTrait(b,ABILITY_CONTRARY) || SGTacticalTrait(b,ABILITY_SIMPLE)))) SG184_FAIL(356+b);
++
+         for (u32 i=0;i<MAX_MON_ITEMS;i++)
+             if (gBattleMons[b].items[i]!=ITEM_NONE
+-                && !(IsOnPlayerSide(b) && i==0 && gBattleMons[b].items[i]==ITEM_LEFTOVERS)) return FALSE;
++                && !(IsOnPlayerSide(b) && i==0 && gBattleMons[b].items[i]==ITEM_LEFTOVERS)) SG184_FAIL(101);
+     }
+     bool32 setupPP=FALSE;
+     for (u32 f=1;f<4;f+=2)
+@@ -8634,38 +8667,38 @@
+             if (setup && f==other && m==locked)
+             {
+                 setupPP=TRUE;
+-                if (SGTacticalRecoveryEarly(helper,other,deny,m)) return FALSE;
++                if (SGTacticalRecoveryEarly(helper,other,deny,m)) SG184_FAIL(102);
+                 continue;
+             }
+             known=TRUE;
+             if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+-                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)) return FALSE;
++                || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(f,m) || MoveIgnoresTargetAbility(m)) SG184_FAIL(103);
+         }
+-        if (!known) return FALSE;
++        if (!known) SG184_FAIL(104);
+     }
+-    if (setup && !setupPP) return FALSE;
++    if (setup && !setupPP) SG184_FAIL(105);
+     enum Type ht[3], ot[3]; GetBattlerTypes(helper,FALSE,ht);GetBattlerTypes(other,FALSE,ot);
+-    if (SGTacticalStatusBlocked(other,deny,ot) || !SGTacticalReachable(helper,other,deny)) return FALSE;
++    if (SGTacticalStatusBlocked(other,deny,ot) || !SGTacticalReachable(helper,other,deny)) SG184_FAIL(106);
+     enum Move last=gLastMoves[other];
+-    if (last==MOVE_NONE || last>=MOVES_COUNT || (IsBattleMoveStatus(last) && !setup)) return FALSE;
++    if (last==MOVE_NONE || last>=MOVES_COUNT || (IsBattleMoveStatus(last) && !setup)) SG184_FAIL(107);
+     struct SGTacticalPlan p={attack,foe}, next={attack,other};
+-    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(helper,foe,&p),FALSE)
+-        || (setup && !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE))) return FALSE;
++    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(helper,foe,&p),FALSE)) SG184_FAIL(400);
++    if (setup && !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE)) SG184_FAIL(401);
+     bool32 enoughPP=FALSE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) enoughPP=TRUE;
+-    if (!enoughPP) return FALSE;
++    if (!enoughPP) SG184_FAIL(109);
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+         enum Move m=gBattleMons[helper].moves[j];
+         if (!SGTacticalMovePPAvailable(helper,j) || m==deny || m==MOVE_LIFE_DEW) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+-            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m)) return FALSE;
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m)) SG184_FAIL(110);
+         /* A helper KO of the same already-covered foe is not a lost KO.
+          * Veto when it could instead remove the remaining threat, or a
+          * swapped direct pair could remove both foes this turn. */
+         if (SG144AlternateMayKO(helper,other,m,ht)
+             || (SG144AlternateMayKO(helper,foe,m,ht)
+-                && SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE))) return FALSE;
++                && SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(helper,other,&next),FALSE))) SG184_FAIL(111);
+     }
+     bool32 rescue=FALSE;
+     bool32 dew=SG161DropKOAvailable(helper,MOVE_LIFE_DEW);
+@@ -8685,12 +8718,14 @@
+             u32 hit=SGTacticalDamage(other,v,m,ot,vt);
+             if (hit>after) after=hit;
+         }
+-        if (!t.known || !o.known || full>=65535 || full<removed+remaining || full-removed-remaining+cost+after*2>=hp) return FALSE;
++        if (!t.known || !o.known || full>=65535 || full<removed+remaining || full-removed-remaining+cost+after*2>=hp) SG184_FAIL(112);
+         if (after<remaining && full-removed+cost >= min(maxHP,hp+(dew?maxHP/4:0))) rescue=TRUE;
+     }
++    SG184DenialProbe(helper,foe,deny,attack,rescue?200:201);
+     return rescue;
+ }
+ 
++#undef SG184_FAIL
+ /* Patch173: conditional secondary-burn survival with native Safeguard.
+  * No future KO guarantee; require a currently viable timely next KO. */
+ /* Patch181: reuse the native-derived first residual tick forecast for
