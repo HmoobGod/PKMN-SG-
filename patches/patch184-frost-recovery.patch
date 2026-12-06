@@ -1,0 +1,58 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8879,7 +8879,7 @@
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
+             || SG144AlternateMayKO(setter,foe,m,ht) || SG144AlternateMayKO(setter,other,m,ht)) return FALSE;
+     }
+-    bool32 poisonContext=FALSE;
++    bool32 poisonContext=FALSE, frostContext=FALSE;
+     for (u32 f=1;f<4;f+=2)
+     {
+         bool32 known=FALSE;
+@@ -8893,13 +8893,17 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (e->self || !SG175ResidualEffect(e->moveEffect)) return FALSE;
++                if (e->self || !(SG175ResidualEffect(e->moveEffect) || e->moveEffect==MOVE_EFFECT_FROSTBITE)) return FALSE;
++                if (e->moveEffect==MOVE_EFFECT_FROSTBITE) frostContext=TRUE;
+                 if (e->moveEffect==MOVE_EFFECT_POISON || e->moveEffect==MOVE_EFFECT_TOXIC) poisonContext=TRUE;
+             }
+         }
+         if (!known) return FALSE;
+     }
+-    if (poisonContext)
++    /* Frostbite can halve the projected special follow-up damage. Only
++     * admit a physical partner plan; don't rely on future status removal. */
++    if (frostContext && GetMoveCategory(attack)!=DAMAGE_CATEGORY_PHYSICAL) return FALSE;
++    if (poisonContext || frostContext)
+         for (u32 b=0;b<4;b++)
+             if (SGTacticalTrait(b,ABILITY_SHIELDS_DOWN) || SGTacticalTrait(b,ABILITY_MOLD_BREAKER)
+                 || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_TERAVOLT)) return FALSE;
+@@ -8912,7 +8916,7 @@
+         u32 hp=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
+         /* New poison plans must not leave the stronger threat alive
+          * when the alternate timely knockout is already viable. */
+-        if (poisonContext && remaining>removed) return FALSE;
++        if ((poisonContext || frostContext) && remaining>removed) return FALSE;
+         u32 healed = min(gBattleMons[v].maxHP, hp + (dew ? gBattleMons[v].maxHP/4 : (v==setter ? SGTacticalHealAmount(v,guard) : 0)));
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         /* Current attack cost already includes Life Orb. Reserve a second
+@@ -8930,7 +8934,7 @@
+             for (u32 k=0;k<GetMoveAdditionalEffectCount(m);k++)
+             {
+                 const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,k);
+-                if (SG175ResidualEffect(e->moveEffect) && !e->self && !e->onlyIfTargetRaisedStats
++                if ((SG175ResidualEffect(e->moveEffect) || e->moveEffect==MOVE_EFFECT_FROSTBITE) && !e->self && !e->onlyIfTargetRaisedStats
+                     && !e->onChargeTurnOnly && !e->preAttackEffect
+                     && (!e->chance || !SGTacticalTrait(other,ABILITY_SHEER_FORCE)))
+                 {
+@@ -8943,7 +8947,7 @@
+                      * bound; residual-only risk is left to the existing policy.
+                      * Still charge the full first native toxic tick. */
+                     if (hit+cost+burn>=hp && healed>hp
+-                        && (e->moveEffect!=MOVE_EFFECT_TOXIC || hit+cost>=hp))
++                        && ((e->moveEffect!=MOVE_EFFECT_TOXIC && e->moveEffect!=MOVE_EFFECT_FROSTBITE) || hit+cost>=hp))
+                     {
+                         u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
+                         if (critical+cost+burn>=healed)
