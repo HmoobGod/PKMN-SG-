@@ -1,0 +1,58 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8680,10 +8680,12 @@
+     /* Native party cure: residual status only, no forecast credit for
+      * restored attack damage or status-dependent traits. */
+     bool32 bell=guard==MOVE_HEAL_BELL;
+-    bool32 cure=guard==MOVE_AROMATHERAPY || bell;
++    /* Hybrid native party recovery: quarter HP for each active ally. */
++    bool32 hybrid=guard==MOVE_JUNGLE_HEALING || guard==MOVE_LUNAR_BLESSING;
++    bool32 cure=guard==MOVE_AROMATHERAPY || bell || hybrid;
+     bool32 curable=FALSE;
+     if ((!cure && (guard!=MOVE_SAFEGUARD || GetMoveEffect(guard)!=EFFECT_SAFEGUARD))
+-        || (cure && GetMoveEffect(guard)!=EFFECT_HEAL_BELL)
++        || (cure && GetMoveEffect(guard)!=(hybrid?EFFECT_JUNGLE_HEALING:EFFECT_HEAL_BELL))
+         || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+         || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+@@ -8692,6 +8694,8 @@
+         || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
+         || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack)
+         || !SGTacticalBeforeThreats(setter,other,guard)) return FALSE;
++    if (hybrid && (!SGTacticalAllyHealSafe(setter,hitter)
++        || gBattleMons[setter].volatiles.healBlock || gBattleMons[hitter].volatiles.healBlock)) return FALSE;
+     for (u32 b=0;b<4;b++)
+     {
+         u32 status=gBattleMons[b].status1;
+@@ -8773,10 +8777,11 @@
+         if (cure)
+         {
+             u32 tick=SGTacticalResidualCost(v);
++            u32 after=hybrid?min(gBattleMons[v].maxHP,hp+gBattleMons[v].maxHP/4):hp;
+             u32 nextCost=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp):0;
+             if (!t.known || !o.known || full>=65535 || full!=removed+remaining+tick
+-                || remaining+cost+nextCost>=hp) return FALSE;
+-            if (tick && remaining+cost+tick>=hp) rescue=TRUE;
++                || remaining+cost+nextCost>=after) return FALSE;
++            if ((tick || (hybrid && after>hp)) && remaining+cost+tick>=hp) rescue=TRUE;
+             for (u32 j=0;j<MAX_MON_MOVES;j++)
+             {
+                 if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
+@@ -8784,7 +8789,7 @@
+                 struct SG143Odds odds=SG143CritOdds(other,v,m);
+                 if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator
+                     || !SGTacticalMovePower(other,v,m)) return FALSE;
+-                if (SG144RiskUnits(SG143ScreenKOWeight(other,v,m,hp-cost-nextCost,FALSE,odds,
++                if (SG144RiskUnits(SG143ScreenKOWeight(other,v,m,after-cost-nextCost,FALSE,odds,
+                     SG143Accuracy(other,v,m)),odds)>5000) return FALSE;
+             }
+             continue;
+@@ -10129,7 +10134,7 @@
+                     {
+                         enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                         u8 mine=battler==h?i:j;
+-                        if ((guard!=MOVE_SAFEGUARD && guard!=MOVE_AROMATHERAPY && guard!=MOVE_HEAL_BELL) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        if ((guard!=MOVE_SAFEGUARD && guard!=MOVE_AROMATHERAPY && guard!=MOVE_HEAL_BELL && guard!=MOVE_JUNGLE_HEALING && guard!=MOVE_LUNAR_BLESSING) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:guard)
+                                 || prior->target!=(battler==h?f:h)))) continue;
+                         if (SG173BurnKO(h,f,guard,attack))
