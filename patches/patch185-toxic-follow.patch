@@ -1,0 +1,61 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -9080,6 +9080,11 @@
+ {
+     enum BattlerId hitter = healer ^ 2;
+     bool32 dew=heal==MOVE_LIFE_DEW;
++    /* Existing toxic on the owned healer only. Native pressure already
++     * includes the next tick; reserve the following escalated tick too. */
++    u32 status=gBattleMons[healer].status1;
++    bool32 toxic=(status & STATUS1_TOXIC_POISON)
++        && !(status & ~(STATUS1_TOXIC_POISON | STATUS1_TOXIC_COUNTER));
+     if (!gBattleTurnCounter || !IsBattlerAlive(healer) || !IsBattlerAlive(hitter)
+         || !IsBattlerAlive(foe) || IsBattlerAlive(foe ^ 2) || CountUsablePartyMons(1)
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4
+@@ -9097,7 +9102,7 @@
+     for (u32 b=0;b<4;b++)
+     {
+         if (!IsBattlerAlive(b)) continue;
+-        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || (gBattleMons[b].status1 && !(toxic && b==healer))
+             || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
+             || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
+             || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
+@@ -9144,10 +9149,17 @@
+         u32 cost=v==hitter?SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp):0;
+         u32 current=gBattleMons[v].hp, maxHP=gBattleMons[v].maxHP;
+         u32 after=min(maxHP,current+(dew?maxHP/4:(v==healer?SGTacticalHealAmount(v,heal):0)));
+-        if (!t.known || full>=65535 || full<hit || full+cost>=after) return 0;
++        u32 reserve=0;
++        if (toxic && v==healer && SGTacticalResidualCost(v))
++        {
++            u32 ticks=(status & STATUS1_TOXIC_COUNTER)>>8;
++            reserve=max(1,maxHP/16)*min(15,ticks+2);
++        }
++        if (!t.known || full>=65535 || full<hit || full+cost+reserve>=after) return 0;
+         if (full+cost>=current) lethalBefore=TRUE;
+         u32 fixed=full-hit+cost;
+-        if (fixed>=current || fixed>=after) return 0;
++        if (fixed>=after || (fixed>=current && !(toxic && v==healer))) return 0;
++        if (fixed>=current) beforeWorst=10000;
+         bool32 known=FALSE;
+         for (u32 j=0;j<MAX_MON_MOVES;j++)
+         {
+@@ -9156,12 +9168,14 @@
+             if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+                 || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(foe,m)
+                 || MoveIgnoresTargetAbility(m) || SGTacticalRecoveryEarly(healer,foe,heal,m)
+-                || !SGTacticalMovePower(foe,v,m)) return 0;
++                || !SGTacticalMovePower(foe,v,m)
++                || (toxic && GetMoveAdditionalEffectCount(m))) return 0;
+             struct SG143Odds odds=SG143CritOdds(foe,v,m);
+             if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator) return 0;
+             u32 acc=SG143Accuracy(foe,v,m);
+-            beforeWorst=max(beforeWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,current-fixed,FALSE,odds,acc),odds));
+-            afterWorst=max(afterWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,after-fixed,FALSE,odds,acc),odds));
++            if (fixed<current)
++                beforeWorst=max(beforeWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,current-fixed,FALSE,odds,acc),odds));
++            afterWorst=max(afterWorst,SG144RiskUnits(SG143ScreenKOWeight(foe,v,m,after-fixed-reserve,FALSE,odds,acc),odds));
+         }
+         if (!known) return 0;
+         worst=max(worst,(full+cost)*10000/after);
