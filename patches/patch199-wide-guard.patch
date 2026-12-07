@@ -1,0 +1,115 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8837,6 +8837,89 @@
+     return rescue;
+ }
+ 
++/* Patch199 alternative: protect both allies from an ordinary spread attack
++ * while the partner removes the distinct threat. Native Wide Guard owns
++ * activation, PP, failure and protection resolution; this only selects a
++ * move/target. Restrict to a two-turn complete KO plan with no chip credit. */
++static bool32 SG199WideGuardKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
++{
++    enum BattlerId hitter=setter^2, other=foe^2;
++    if (guard!=MOVE_WIDE_GUARD || GetMoveEffect(guard)!=EFFECT_PROTECT
++        || GetMoveProtectMethod(guard)!=PROTECT_WIDE_GUARD || GetConfig(B_WIDE_GUARD)<GEN_6
++        || GetBattlerMoveTargetType(setter,guard)!=TARGET_USER || gBattleTurnCounter
++        || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(setter,guard) || !SG161DropKOAvailable(hitter,attack)
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetMoveStrikeCount(attack)>1 || MoveMakesContact(attack) || MoveIgnoresTargetAbility(attack)
++        || GetMoveAdditionalEffectCount(attack) || !SG133StableActiveType(hitter,attack)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_MOLD_BREAKER) || SGTacticalTrait(b,ABILITY_TERAVOLT)
++            || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_OVERLOAD)
++            || SGTacticalTrait(b,ABILITY_AURA_SHIELD) || SGTacticalTrait(b,ABILITY_STONE_FACE)
++            || SGTacticalTrait(b,ABILITY_REBORN) || SGTacticalTrait(b,ABILITY_STYGIAN)
++            || SGTacticalTrait(b,ABILITY_NINE_LIVES) || SGTacticalTrait(b,ABILITY_AEGIS)
++            || SGTacticalTrait(b,ABILITY_DISGUISE) || SGTacticalTrait(b,ABILITY_ICE_FACE)
++            || SGTacticalTrait(b,ABILITY_NULL_SPACE) || SGTacticalTrait(b,ABILITY_TIDAL_DEITY)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++    }
++    if (SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)) return FALSE;
++    for (u32 f=1;f<4;f+=2)
++    {
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++            enum Move m=gBattleMons[f].moves[j];known=TRUE;
++            enum MoveTarget kind=GetBattlerMoveTargetType(f,m);
++            if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(f,m)
++                || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresProtect(m)
++                || MoveIgnoresTargetAbility(m) || GetMoveAdditionalEffectCount(m)
++                || kind!=GetMoveTarget(m) || (kind!=TARGET_BOTH && (f==other || kind!=TARGET_SELECTED))
++                || SGTacticalRecoveryEarly(setter,f,guard,m)) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    struct SGTacticalPlan p={attack,foe},next={attack,other};
++    if (!SGTacticalTimelyCoverage(hitter,foe,attack,SGTacticalPartnerHit(setter,foe,&p),FALSE)
++        || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++        || SG143Accuracy(hitter,foe,attack)!=100 || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
++    bool32 pp=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
++    if (!pp) return FALSE;
++    enum Type st[3];GetBattlerTypes(setter,FALSE,st);
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[setter].moves[j];
++        if (!SGTacticalMovePPAvailable(setter,j) || m==guard) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
++            || SG144AlternateMayKO(setter,foe,m,st) || SG144AlternateMayKO(setter,other,m,st)) return FALSE;
++    }
++    bool32 rescue=FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v),o=SGTacticalReadThreat(other,v);
++        u32 full=SGTacticalPressure(v,vt),hp=gBattleMons[v].hp,removed=max(t.physical,t.special),remaining=max(o.physical,o.special);
++        if (!t.known || !o.known || full>=65535 || full!=removed+remaining
++            || (v==hitter && (SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp)
++                || SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp)))) return FALSE;
++        if (remaining>=hp) rescue=TRUE;
++    }
++    return rescue;
++}
++
+ /* Patch168: late-turn denial plus a distinct timely KO. Retain the worst
+  * legal alternative attack after Disable (or the actual last attack after
+  * Encore); reserve twice its ordinary damage for conditional critical risk.
+@@ -10347,6 +10430,22 @@
+                 { bestSlot = i; bestTarget = f; goto sg137_selected; }
+             }
+         }
++    /* A live forecast permits the first guard/KO selection, and the
++     * second independently requires the actual native-owned receipt. */
++    if (forecast || prior)
++        for (u32 h=0;h<4;h+=2)
++            for (u32 f=1;f<4;f+=2)
++                for (u32 i=0;i<MAX_MON_MOVES;i++)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                        u8 mine=battler==h?i:j;
++                        if (guard!=MOVE_WIDE_GUARD || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move!=(battler==h?attack:guard)
++                                || prior->target!=(battler==h?f:h)))) continue;
++                        if (SG199WideGuardKO(h,f,guard,attack))
++                        { bestSlot=mine; bestTarget=battler==h?h:f; goto sg137_selected; }
++                    }
+     /* Forecast a screen/KO pair, but second selection must independently
+      * confirm the actual native-owned first receipt. */
+     const enum Move screens[] = {MOVE_REFLECT, MOVE_LIGHT_SCREEN};
