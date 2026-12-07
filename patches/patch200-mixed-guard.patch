@@ -1,0 +1,60 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8873,6 +8873,7 @@
+         for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
+     }
+     if (SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)) return FALSE;
++    bool32 mixed=FALSE;
+     for (u32 f=1;f<4;f+=2)
+     {
+         bool32 known=FALSE;
+@@ -8881,10 +8882,11 @@
+             if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
+             enum Move m=gBattleMons[f].moves[j];known=TRUE;
+             enum MoveTarget kind=GetBattlerMoveTargetType(f,m);
++            if (f==other && kind==TARGET_SELECTED) mixed=TRUE;
+             if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(f,m)
+                 || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresProtect(m)
+                 || MoveIgnoresTargetAbility(m) || GetMoveAdditionalEffectCount(m)
+-                || kind!=GetMoveTarget(m) || (kind!=TARGET_BOTH && (f==other || kind!=TARGET_SELECTED))
++                || kind!=GetMoveTarget(m) || (kind!=TARGET_BOTH && kind!=TARGET_SELECTED)
+                 || SGTacticalRecoveryEarly(setter,f,guard,m)) return FALSE;
+         }
+         if (!known) return FALSE;
+@@ -8915,7 +8917,35 @@
+         if (!t.known || !o.known || full>=65535 || full!=removed+remaining
+             || (v==hitter && (SGTacticalAttackCost(v,foe,attack,gBattleMons[foe].hp)
+                 || SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp)))) return FALSE;
+-        if (remaining>=hp) rescue=TRUE;
++        /* Mixed pressure: only Wide Guard-covered spread hits disappear.
++         * For each ally retain the maximum unblocked ordinary hit, including
++         * critical and conservative double-high bounds. Require exact coverage
++         * of the existing pressure model; never treat unknown zero as immunity.
++         * The distinct foe is removed before its move, and the survivor is
++         * covered by a timely full-HP KO on the following turn. */
++        if (mixed)
++        {
++            enum Type ot[3]; GetBattlerTypes(other,FALSE,ot);
++            u32 spread=0, direct=0, directBound=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++                enum Move m=gBattleMons[other].moves[j];
++                if (!SGTacticalThreatMove(other,m,FALSE)) return FALSE;
++                u32 hit=SGTacticalDamage(other,v,m,ot,vt);
++                if (GetBattlerMoveTargetType(other,m)==TARGET_BOTH)
++                { spread=max(spread,hit); continue; }
++                enum Type type=GetMoveType(m);
++                if (!hit && !(type==TYPE_ELECTRIC && gBattleMons[v].ability==ABILITY_VOLT_ABSORB)
++                    && !(type==TYPE_WATER && gBattleMons[v].ability==ABILITY_WATER_ABSORB)) return FALSE;
++                u32 critical=SG143DamageRollsMode(other,v,m,ot,vt,SGTacticalMovePower(other,v,m),0,NULL,TRUE,FALSE).high;
++                direct=max(direct,hit);
++                directBound=max(directBound,max(2*hit,critical));
++            }
++            if (max(spread,direct)!=remaining || directBound>=hp) return FALSE;
++            if (spread>=hp) rescue=TRUE;
++        }
++        else if (remaining>=hp) rescue=TRUE;
+     }
+     return rescue;
+ }
