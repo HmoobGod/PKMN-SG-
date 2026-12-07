@@ -1,0 +1,85 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8172,6 +8172,30 @@
+  * Keep all unremoved foe pressure and all attack self-costs. */
+ static bool32 SG161DropKOAvailable(enum BattlerId actor, enum Move move);
+ 
++/* Only a positive, earlier ordinary chip in the explicit two-action plan
++ * can disable the full-HP Sash condition. Retain the full HP KO bound and
++ * every other coverage veto. No native state or item is changed. */
++static bool32 SG196SashFollowCoverage(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low)
++{
++    if (!low || !IsBattlerAlive(actor) || !IsBattlerAlive(foe)
++        || gBattleMons[actor].volatiles.rechargeTimer || gBattleMons[actor].volatiles.multipleTurns
++        || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED
++        || SGTacticalAccuracy(actor, foe, move) != 100
++        || SGTacticalRedirectRisk(actor, foe, move) || SGTacticalSwitchExposure(actor, foe, move) >= 30
++        || SGTacticalOffenseDropExposure(actor, move) >= 15
++        || !SGTacticalBeforeThreats(actor, foe, move)
++        || gBattleMons[foe].volatiles.substitute || GetActiveGimmick(foe) == GIMMICK_DYNAMAX)
++        return FALSE;
++    enum Type own[3];
++    GetBattlerTypes(actor, FALSE, own);
++    if (GetActiveGimmick(actor) != GIMMICK_NONE
++        || SGTacticalEarlyPressure(actor, move, own) >= gBattleMons[actor].hp) return FALSE;
++    return low >= SGTacticalFocusHP(foe)
++        && !SGTacticalTrait(foe, ABILITY_STURDY) && !SGTacticalTrait(foe, ABILITY_DISGUISE)
++        && !SGTacticalTrait(foe, ABILITY_ICE_FACE) && gBattleMons[foe].items[0]==ITEM_FOCUS_SASH && gBattleMons[foe].hp==gBattleMons[foe].maxHP
++        && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
++}
++
+ static bool32 SG142ScreenKO(enum BattlerId setter, enum BattlerId foe, enum Move screen, enum Move attack, u32 *borderlineRisk)
+ {
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+@@ -8185,10 +8209,20 @@
+      * no recoil HP credit and require an actual earlier ordinary chip. */
+     bool32 disguiseFollow = SG143Trait(other,ABILITY_DISGUISE)
+         && gBattleMons[other].species==SPECIES_MIMIKYU_DISGUISED;
+-    bool32 shieldFollow = auraFollow || disguiseFollow;
++    /* Full-HP Sash can be disabled by a positive ordinary hit, even if
++     * the item is not consumed. Forecast the full unchipped HP for the KO. */
++    bool32 sashFollow = gBattleMons[other].items[0]==ITEM_FOCUS_SASH
++        && gBattleMons[other].hp==gBattleMons[other].maxHP;
++    bool32 shieldFollow = auraFollow || disguiseFollow || sashFollow;
+     enum Move chip=MOVE_NONE;
+     if (SGTacticalTrait(foe,ABILITY_AURA_SHIELD) && gBattleMons[foe].volatiles.auraShieldState<=1) return FALSE;
+     if (shieldFollow && (borderlineRisk || CountUsablePartyMons(1)
++        || (sashFollow && (auraFollow || disguiseFollow
++            || SGTacticalTrait(other,ABILITY_AURA_SHIELD) || SGTacticalTrait(other,ABILITY_DISGUISE)
++            || SGTacticalTrait(other,ABILITY_STONE_FACE) || SGTacticalTrait(other,ABILITY_NINE_LIVES)
++            || SGTacticalTrait(other,ABILITY_REBORN) || SGTacticalTrait(other,ABILITY_STYGIAN)
++            || !SGTacticalActiveHeld(other,HOLD_EFFECT_FOCUS_SASH)
++            || SGTacticalTrait(setter,ABILITY_OVERLOAD) || SGTacticalTrait(hitter,ABILITY_OVERLOAD)))
+         || (auraFollow && SGTacticalTrait(other,ABILITY_DISGUISE))
+         || (disguiseFollow && SGTacticalTrait(other,ABILITY_AURA_SHIELD))
+         || SGTacticalTrait(other,ABILITY_ICE_FACE)
+@@ -8223,7 +8257,8 @@
+             if (gBattleMons[b].items[i] != ITEM_NONE)
+             {
+                 if (!(IsOnPlayerSide(b) && i == 0 && (gBattleMons[b].items[i] == ITEM_LEFTOVERS
+-                    || (b == setter && gBattleMons[b].items[i] == ITEM_LIGHT_CLAY)))) return FALSE;
++                    || (b == setter && gBattleMons[b].items[i] == ITEM_LIGHT_CLAY)))
++                    && !(sashFollow && b==other && i==0 && gBattleMons[b].items[i]==ITEM_FOCUS_SASH)) return FALSE;
+                 expanded = TRUE;
+             }
+     }
+@@ -8316,6 +8351,8 @@
+         else for (u32 f = 1; f < 4; f += 2)
+             if (SG144AlternateMayKO(setter, f, m, st)) return FALSE;
+     }
++    if (sashFollow && (SGTacticalTrait(other,ABILITY_WONDER_GUARD)
++        || SGTacticalTrait(other,ABILITY_BULLETPROOF) || SGTacticalTrait(other,ABILITY_SOUNDPROOF))) return FALSE;
+     if (shieldFollow && (chip==MOVE_NONE || !rivalCount || MoveMakesContact(attack)
+         || GetMoveAdditionalEffectCount(attack) || MoveIgnoresTargetAbility(attack))) return FALSE;
+     if (rivalCount)
+@@ -8326,7 +8363,9 @@
+             if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
+         if (!pp || CountUsablePartyMons(1) || SG143Trait(foe,ABILITY_VICTORY_STAR)
+             || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
+-            || !SG195TimelyCoverageMode(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE,disguiseFollow)
++            || !(sashFollow
++                ? SG196SashFollowCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next))
++                : SG195TimelyCoverageMode(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE,disguiseFollow))
+             || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
+         for (u32 f=1;f<4;f+=2)
+             for (u32 j=0;j<MAX_MON_MOVES;j++)
