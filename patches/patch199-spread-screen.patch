@@ -1,0 +1,78 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8215,6 +8215,7 @@
+         && gBattleMons[other].hp==gBattleMons[other].maxHP;
+     bool32 shieldFollow = auraFollow || disguiseFollow || sashFollow;
+     enum Move chip=MOVE_NONE;
++    bool32 spreadThreat=FALSE;
+     if (SGTacticalTrait(foe,ABILITY_AURA_SHIELD) && gBattleMons[foe].volatiles.auraShieldState<=1) return FALSE;
+     if (shieldFollow && (borderlineRisk || CountUsablePartyMons(1)
+         || (sashFollow && (auraFollow || disguiseFollow
+@@ -8284,7 +8285,20 @@
+         {
+             if (!SGTacticalEnemyMoveAvailable(f, j)) continue;
+             enum Move m = gBattleMons[f].moves[j]; known = TRUE;
+-            if (GetMoveEffect(m) != EFFECT_HIT || GetMoveTarget(m) != TARGET_SELECTED
++            /* Patch199: ordinary two-target pressure uses the same native
++             * spread multiplier in all forecast rolls. Both owned battlers
++             * must remain alive; do not admit allied-target spread, status,
++             * critical bypass or any secondary effect. */
++            bool32 spread = GetMoveTarget(m)==TARGET_BOTH
++                && GetBattlerMoveTargetType(f,m)==TARGET_BOTH;
++            if (spread)
++            {
++                if (borderlineRisk || shieldFollow || CountUsablePartyMons(1)
++                    || MoveMakesContact(m) || GetMoveAdditionalEffectCount(m)
++                    || (physical != IsBattleMovePhysical(m))) return FALSE;
++                spreadThreat=TRUE;
++            }
++            if (GetMoveEffect(m) != EFFECT_HIT || (GetMoveTarget(m) != TARGET_SELECTED && !spread)
+                 || !SG133StableActiveType(f, m) || MoveIgnoresTargetAbility(m)
+                 || GetMoveStrikeCount(m) > 1 || (borderlineRisk && !IsBattleMovePhysical(m))
+                 || SGTacticalRecoveryEarly(setter, f, screen, m)) return FALSE;
+@@ -8378,6 +8392,20 @@
+                         || SG143Accuracy(f,2,m)!=100) return FALSE;
+                 }
+     }
++    if (spreadThreat)
++    {
++        /* Reuse the full-HP follow-up bound and two actual PP, so the
++         * surviving spread user cannot attack again before the finisher.
++         * No speculative shield consumption, status or reserve credit. */
++        struct SGTacticalPlan next={attack,other};
++        bool32 pp=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
++        if (!pp || rivalCount || MoveMakesContact(attack) || GetMoveAdditionalEffectCount(attack)
++            || SG143Trait(foe,ABILITY_VICTORY_STAR) || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
++            || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++            || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
++    }
+     u32 chosen=0, rivalPressure[2][2]={0};
+     bool32 rivalLethal[2][2]={0};
+     bool32 shieldRawLethal[2][2]={0};
+@@ -8445,6 +8473,24 @@
+                     physical==IsBattleMovePhysical(m),odds,SG143Accuracy(other,v,m)),odds)>5000) return FALSE;
+             }
+         }
++        if (spreadThreat)
++        {
++            u32 nextCost=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp):0;
++            if (fixed || nextCost || cost || reduced>=hp || (!SG143ScreenReducesRisk(other,v,physical,hp) && remaining>=hp))
++                return FALSE;
++            /* Joint survival is assessed per recipient; never use one
++             * target's survival as a proxy for the other. Keep crit risk. */
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(other,j)) continue;
++                enum Move m=gBattleMons[other].moves[j];
++                struct SG143Odds odds=SG143CritOdds(other,v,m);
++                if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator
++                    || !SGTacticalMovePower(other,v,m)
++                    || SG144RiskUnits(SG143ScreenKOWeight(other,v,m,hp,
++                        physical==IsBattleMovePhysical(m),odds,SG143Accuracy(other,v,m)),odds)>2500) return FALSE;
++            }
++        }
+         if (fixed + reduced + cost >= hp)
+         {
+             if (!borderlineRisk) return FALSE;
