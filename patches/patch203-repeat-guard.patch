@@ -1,0 +1,61 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -9003,16 +9003,32 @@
+     }
+     struct SGTacticalPlan p={attack,foe};
+     u32 hp=gBattleMons[foe].hp,low=SGTacticalPartnerHit(setter,foe,&p);
+-    if (!hp || hp!=SGTacticalFocusHP(foe) || !low || low>=hp || low*2<hp || !SG145InspectedTraits(foe)
++    if (!hp || hp!=SGTacticalFocusHP(foe) || !low || low>=hp || low*3<hp || !SG145InspectedTraits(foe)
+         || SG143Accuracy(hitter,foe,attack)!=100 || SGTacticalAttackCost(hitter,foe,attack,hp)
+         || GetBattlerMoveTargetType(hitter,attack)!=TARGET_SELECTED
+         || SGTacticalTrait(foe,ABILITY_STURDY) || SGTacticalTrait(foe,ABILITY_MULTISCALE)
+         || SGTacticalTrait(foe,ABILITY_SHADOW_SHIELD)) return FALSE;
+-    /* The two-hit path is allowed only if the hitter acts before every
+-     * surviving option on the following turn. No repeat guard credit. */
++    /* Patch203: reserve a bounded third hit only when the native Gen6+
++     * side-guard exception permits consecutive use. Re-evaluate on each
++     * real receipt/turn; never simulate a guard or spend guest PP. */
++    bool32 repeat=hp>low*2;
++    if (repeat)
++    {
++        bool32 guardPP=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (gBattleMons[setter].moves[j]==guard && gBattleMons[setter].pp[j]>=2) guardPP=TRUE;
++        if (!guardPP) return FALSE;
++        for (u32 b=0;b<4;b++)
++        {
++            if (!IsBattlerAlive(b)) continue;
++            if (gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++                || gBattleMons[b].volatiles.tauntTimer || SGTacticalTrait(b,ABILITY_PRESSURE)) return FALSE;
++        }
++    }
++    /* Hitter must precede every surviving option on the finishing turn. */
+     bool32 pp=FALSE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+-        if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
++        if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=(repeat?3:2)) pp=TRUE;
+     if (!pp || !SGTacticalBeforeThreats(hitter,foe,attack)) return FALSE;
+     enum Type st[3],ot[3]; GetBattlerTypes(setter,FALSE,st); GetBattlerTypes(foe,FALSE,ot);
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+@@ -9026,10 +9042,12 @@
+             && SGTacticalPlainRange(setter,foe,m,st).low+low>=hp) return FALSE;
+     }
+     bool32 known=FALSE,rescue=FALSE;
++    u32 enemyPP=0;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+         if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
+         enum Move m=gBattleMons[foe].moves[j]; known=TRUE;
++        enemyPP+=gBattleMons[foe].pp[j];
+         enum MoveTarget kind=GetBattlerMoveTargetType(foe,m);
+         if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(foe,m)
+             || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresProtect(m)
+@@ -9042,7 +9060,7 @@
+             if (SGTacticalDamage(foe,v,m,ot,vt)>=gBattleMons[v].hp) rescue=TRUE;
+         }
+     }
+-    if (!known || !rescue) return FALSE;
++    if (!known || !rescue || (repeat && enemyPP<3)) return FALSE;
+     for (u32 v=0;v<4;v+=2)
+     {
+         enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
