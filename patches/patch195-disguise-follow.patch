@@ -1,0 +1,62 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -7680,7 +7680,7 @@
+  * receipt. A prospective partner option is only a weak tie-breaking signal;
+  * actual native mask, identity and selection remain independently authoritative.
+  * Do not credit survival if any pending/residual pressure is still lethal. */
+-static bool32 SGTacticalTimelyCoverage(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low, bool32 fakeOut)
++static bool32 SG195TimelyCoverageMode(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low, bool32 fakeOut, bool32 disguiseSpent)
+ {
+     if (!low || !IsBattlerAlive(actor) || !IsBattlerAlive(foe)
+         || gBattleMons[actor].volatiles.rechargeTimer || gBattleMons[actor].volatiles.multipleTurns
+@@ -7699,11 +7699,18 @@
+         && !SGTacticalTrait(foe, ABILITY_SHIELD_DUST) && !SGTacticalTrait(actor, ABILITY_SHEER_FORCE)
+         && !SGTacticalHeld(foe, HOLD_EFFECT_COVERT_CLOAK)) return TRUE;
+     return low >= SGTacticalFocusHP(foe)
+-        && !SGTacticalTrait(foe, ABILITY_STURDY) && !SGTacticalTrait(foe, ABILITY_DISGUISE)
++        && !SGTacticalTrait(foe, ABILITY_STURDY) && (disguiseSpent || !SGTacticalTrait(foe, ABILITY_DISGUISE))
+         && !SGTacticalTrait(foe, ABILITY_ICE_FACE) && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_SASH)
+         && !SGTacticalHeld(foe, HOLD_EFFECT_FOCUS_BAND);
+ }
+ 
++/* Only the explicit two-action Disguise plan may pass a hypothetical
++ * consumed form; ordinary callers retain the original conservative veto. */
++static bool32 SGTacticalTimelyCoverage(enum BattlerId actor, enum BattlerId foe, enum Move move, u32 low, bool32 fakeOut)
++{
++    return SG195TimelyCoverageMode(actor,foe,move,low,fakeOut,FALSE);
++}
++
+ #if defined(SG129_LAB_SWITCH)
+ /* Read-only Helping Hand cooperation: the engine applies a 1.5 damage
+  * modifier if the ally has not yet acted. Never fabricate an action or
+@@ -8172,12 +8179,19 @@
+     bool32 expanded = gBattleTurnCounter != 0;
+     /* First-hit block on the survivor: reserve a second-turn ordinary
+      * support hit before the partner's KO. Never spend live protection. */
+-    bool32 shieldFollow = SG143Trait(other,ABILITY_AURA_SHIELD)
++    bool32 auraFollow = SG143Trait(other,ABILITY_AURA_SHIELD)
+         && gBattleMons[other].volatiles.auraShieldState==0;
++    /* Native Mimikyu form transition preserves stats and typing. Count
++     * no recoil HP credit and require an actual earlier ordinary chip. */
++    bool32 disguiseFollow = SG143Trait(other,ABILITY_DISGUISE)
++        && gBattleMons[other].species==SPECIES_MIMIKYU_DISGUISED;
++    bool32 shieldFollow = auraFollow || disguiseFollow;
+     enum Move chip=MOVE_NONE;
+     if (SGTacticalTrait(foe,ABILITY_AURA_SHIELD) && gBattleMons[foe].volatiles.auraShieldState<=1) return FALSE;
+     if (shieldFollow && (borderlineRisk || CountUsablePartyMons(1)
+-        || SGTacticalTrait(other,ABILITY_DISGUISE) || SGTacticalTrait(other,ABILITY_ICE_FACE)
++        || (auraFollow && SGTacticalTrait(other,ABILITY_DISGUISE))
++        || (disguiseFollow && SGTacticalTrait(other,ABILITY_AURA_SHIELD))
++        || SGTacticalTrait(other,ABILITY_ICE_FACE)
+         || SGTacticalTrait(other,ABILITY_AEGIS) || SGTacticalTrait(other,ABILITY_STURDY))) return FALSE;
+     if ((!physical && screen != MOVE_LIGHT_SCREEN)
+         || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
+@@ -8312,7 +8326,7 @@
+             if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
+         if (!pp || CountUsablePartyMons(1) || SG143Trait(foe,ABILITY_VICTORY_STAR)
+             || SG143Trait(foe,ABILITY_TRUESHOT_AURA)
+-            || !SGTacticalTimelyCoverage(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE)
++            || !SG195TimelyCoverageMode(hitter,other,attack,SGTacticalPartnerHit(setter,other,&next),FALSE,disguiseFollow)
+             || SG143Accuracy(hitter,other,attack)!=100) return FALSE;
+         for (u32 f=1;f<4;f+=2)
+             for (u32 j=0;j<MAX_MON_MOVES;j++)
