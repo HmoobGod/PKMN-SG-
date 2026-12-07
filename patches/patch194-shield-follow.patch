@@ -1,0 +1,87 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8170,6 +8170,15 @@
+     enum BattlerId hitter = setter ^ 2, other = foe ^ 2;
+     bool32 physical = screen == MOVE_REFLECT;
+     bool32 expanded = gBattleTurnCounter != 0;
++    /* First-hit block on the survivor: reserve a second-turn ordinary
++     * support hit before the partner's KO. Never spend live protection. */
++    bool32 shieldFollow = SG143Trait(other,ABILITY_AURA_SHIELD)
++        && gBattleMons[other].volatiles.auraShieldState==0;
++    enum Move chip=MOVE_NONE;
++    if (SGTacticalTrait(foe,ABILITY_AURA_SHIELD) && gBattleMons[foe].volatiles.auraShieldState<=1) return FALSE;
++    if (shieldFollow && (borderlineRisk || CountUsablePartyMons(1)
++        || SGTacticalTrait(other,ABILITY_DISGUISE) || SGTacticalTrait(other,ABILITY_ICE_FACE)
++        || SGTacticalTrait(other,ABILITY_AEGIS) || SGTacticalTrait(other,ABILITY_STURDY))) return FALSE;
+     if ((!physical && screen != MOVE_LIGHT_SCREEN)
+         || GetConfig(B_CRIT_CHANCE) < GEN_2 || B_AFFECTION_MECHANICS
+         || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE) || gBattlersCount != 4 || SGDoubleLiveMask() != 15
+@@ -8275,9 +8284,26 @@
+             || SGTacticalTrait(setter, ABILITY_LIKE_A_DRAGON)) return FALSE;
+         /* Check both enemy slots. A possible direct KO may already allow
+          * the original planner to finish the battle without a screen. */
+-        for (u32 f = 1; f < 4; f += 2)
++        if (shieldFollow)
++        {
++            /* A direct attack cannot remove both enemies in this turn.
++             * Reuse the screen rival bounds, plus the alternate single-hit
++             * KO risks below. A sole ordinary chip must be legal, accurate,
++             * faster than the partner and reach the shielded target. */
++            if (chip!=MOVE_NONE || MoveMakesContact(m) || GetMoveAdditionalEffectCount(m)
++                || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(setter,m)
++                || SGTacticalRecoveryEarly(setter,hitter,m,attack)
++                || !SGTacticalBeforeThreats(setter,other,m)
++                || SGTacticalRedirectRisk(setter,other,m)
++                || SGTacticalAccuracy(setter,other,m)!=100
++                || !SGTacticalPlainRange(setter,other,m,st).low) return FALSE;
++            chip=m;
++        }
++        else for (u32 f = 1; f < 4; f += 2)
+             if (SG144AlternateMayKO(setter, f, m, st)) return FALSE;
+     }
++    if (shieldFollow && (chip==MOVE_NONE || !rivalCount || MoveMakesContact(attack)
++        || GetMoveAdditionalEffectCount(attack) || MoveIgnoresTargetAbility(attack))) return FALSE;
+     if (rivalCount)
+     {
+         struct SGTacticalPlan next={attack,other};
+@@ -8301,6 +8327,7 @@
+     }
+     u32 chosen=0, rivalPressure[2][2]={0};
+     bool32 rivalLethal[2][2]={0};
++    bool32 shieldRawLethal[2]={0};
+     bool32 rescue = FALSE, ordinarySafe = TRUE, riskValid = borderlineRisk != NULL;
+     u32 beforeWorst=0, afterWorst=0, afterBest=10000, gain=0;
+     for (u32 v = 0; v < 4; v += 2)
+@@ -8320,6 +8347,24 @@
+         {
+             u32 nextCost=v==hitter?SGTacticalAttackCost(v,other,attack,gBattleMons[other].hp):0;
+             if (fixed+reduced+cost+nextCost>=hp) return FALSE;
++            if (shieldFollow)
++            {
++                /* Both possible direct single-KO orders must leave a
++                 * genuine dangerous hit. No shield credit for our survival. */
++                if (fixed || SGTacticalTrait(v,ABILITY_AURA_SHIELD)
++                    || SGTacticalTrait(v,ABILITY_DISGUISE) || SGTacticalTrait(v,ABILITY_ICE_FACE)
++                    || SGTacticalTrait(v,ABILITY_AEGIS) || SGTacticalAttackCost(setter,other,chip,gBattleMons[other].hp)) return FALSE;
++                for (u32 f=1;f<4;f+=2)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++                        enum Move m=gBattleMons[f].moves[j];
++                        struct SG143Odds odds=SG143CritOdds(f,v,m);
++                        if (!odds.denominator || odds.denominator>256 || odds.numerator>odds.denominator) return FALSE;
++                        if (SG144RiskUnits(SG143ScreenKOWeight(f,v,m,hp,FALSE,odds,SG143Accuracy(f,v,m)),odds)>=7500)
++                            shieldRawLethal[f/2]=TRUE;
++                    }
++            }
+             chosen+=reduced;
+             for (u32 r=0;r<rivalCount;r++)
+                 for (u32 f=1;f<4;f+=2)
+@@ -8378,6 +8423,7 @@
+     for (u32 r=0;r<rivalCount;r++)
+         for (u32 f=0;f<2;f++)
+             if (!rivalLethal[r][f] || chosen>=rivalPressure[r][f]) return FALSE;
++    if (shieldFollow && (!shieldRawLethal[0] || !shieldRawLethal[1])) return FALSE;
+     if (!borderlineRisk) return rescue;
+     /* Same risk bounds as Patch153. No benefit to the critical branch,
+      * no assumed target frequencies, no guarantee of actual damage. */
