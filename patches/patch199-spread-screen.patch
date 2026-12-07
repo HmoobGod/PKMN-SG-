@@ -50,7 +50,7 @@
 +    }
      u32 chosen=0, rivalPressure[2][2]={0};
      bool32 rivalLethal[2][2]={0};
-     bool32 shieldRawLethal[2][2]={0};
+     bool32 shieldRawLethal[2]={0};
 @@ -8445,6 +8473,24 @@
                      physical==IsBattleMovePhysical(m),odds,SG143Accuracy(other,v,m)),odds)>5000) return FALSE;
              }
