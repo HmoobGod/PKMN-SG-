@@ -1,0 +1,71 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -9789,6 +9789,59 @@
+     return best;
+ }
+ 
++/* A lethal possible contact ailment is not guaranteed damage. Discount an
++ * otherwise redundant contact hit only when a PP-backed teammate has an
++ * independently sufficient, timely low-roll attack on the full current HP.
++ * Keep a nonzero fallback and do not grant hypothetical KO credit to either
++ * action. A real receipt, when available, must agree with the forecast. */
++static u32 SG198ContactRiskScore(enum BattlerId actor, enum BattlerId foe, enum Move move,
++        u32 score, u32 damage, const struct SGTacticalPlan *prior)
++{
++    enum BattlerId partner=actor^2;
++    if (score<=1 || !damage || !MoveMakesContact(move) || GetMoveEffect(move)!=EFFECT_HIT
++        || GetMoveTarget(move)!=TARGET_SELECTED || GetMoveStrikeCount(move)>1
++        || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE) || gBattlersCount!=4 || SGDoubleLiveMask()!=15
++        || !IsOnPlayerSide(actor) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || SGTacticalTrait(actor,ABILITY_LONG_REACH) || gBattleMons[actor].status1
++        || gBattleMons[foe].volatiles.substitute || SGTacticalRedirectRisk(actor,foe,move)) return score;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_MOLD_BREAKER) || SGTacticalTrait(b,ABILITY_TERAVOLT)
++            || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_OVERLOAD)
++            || SGTacticalTrait(b,ABILITY_AURA_SHIELD) || SGTacticalTrait(b,ABILITY_STONE_FACE)
++            || SGTacticalTrait(b,ABILITY_REBORN) || SGTacticalTrait(b,ABILITY_STYGIAN)
++            || SGTacticalTrait(b,ABILITY_NINE_LIVES)) return score;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return score;
++    }
++    enum Type own[3]; GetBattlerTypes(actor,FALSE,own);
++    u32 tick=0;
++    if (SG143Trait(foe,ABILITY_FLAME_BODY)) tick=SG175ResidualTick(foe,actor,MOVE_EFFECT_BURN,own);
++    if (SG143Trait(foe,ABILITY_POISON_POINT)) tick=max(tick,SG175ResidualTick(foe,actor,MOVE_EFFECT_POISON,own));
++    if (tick<gBattleMons[actor].hp || SG144AlternateMayKO(actor,foe,move,own)) return score;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move attack=gBattleMons[partner].moves[j];
++        if ((prior && (prior->move!=attack || prior->target!=foe)) || !SGTacticalMovePPAvailable(partner,j)
++            || !SG161DropKOAvailable(partner,attack) || GetMoveEffect(attack)!=EFFECT_HIT
++            || GetMoveTarget(attack)!=TARGET_SELECTED || MoveMakesContact(attack)
++            || GetMoveStrikeCount(attack)>1 || MoveIgnoresTargetAbility(attack)
++            || !SG133StableActiveType(partner,attack) || !SGTacticalRecoveryEarly(partner,actor,attack,move)) continue;
++        struct SGTacticalPlan p={attack,foe};
++        if (SG143Accuracy(partner,foe,attack)==100
++            && SGTacticalTimelyCoverage(partner,foe,attack,SGTacticalPartnerHit(actor,foe,&p),FALSE))
++            return 1+(score-1)/4;
++    }
++    return score;
++}
++
+ static u32 SGTacticalRankWithPlanScores(enum BattlerId battler, enum BattlerId foe,
+                           const struct ChooseMoveStruct *info, u8 mask, u8 *slot, bool32 single, const struct SGTacticalPlan *plan, u32 *scores)
+ {
+@@ -9935,6 +9988,8 @@
+         if (!score && !single && !spread && !fakeOut && !damage && SG132AdditionalBlock(foe, move))
+             score = 1;
+ #endif
++        if (!single && !spread && !fakeOut && !redirectRisk && !chargeRisk && !vacancy)
++            score=SG198ContactRiskScore(battler,foe,move,score,damage,plan);
+         if (scores && score > scores[i]) scores[i] = score;
+         if (score > bestScore) { bestScore = score; *slot = i; }
+     }
