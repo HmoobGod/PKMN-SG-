@@ -1,0 +1,125 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -10159,6 +10159,95 @@
+     return 1+(10000-afterWorst)*10001+(10000-worst);
+ }
+ 
++/* Patch210: on a later turn against the sole surviving enemy, use a
++ * native Helping Hand receipt instead of feeding an absorbing trait.
++ * Prefer positive ally assistance to an exactly absorbed alternative;
++ * no projected knockout, future turn or hypothetical damage credit. */
++static bool32 SG210AbsorbedHelpingPreference(enum BattlerId helper, enum BattlerId foe, enum Move attack)
++{
++    enum BattlerId hitter=helper^2, other=foe^2;
++    if (!gBattleTurnCounter || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || SGDoubleLiveMask()!=(5|(1u<<foe))
++        || gAbsentBattlerFlags!=(1u<<other) || gBattleMons[other].hp || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG143Trait(foe,ABILITY_SMOULDERING)
++        || !SG161DropKOAvailable(helper,MOVE_HELPING_HAND) || !SG161DropKOAvailable(hitter,attack)
++        || GetBattlerMoveTargetType(helper,MOVE_HELPING_HAND)!=TARGET_ALLY
++        || !SGTacticalAllyHealSafe(helper,hitter) || gProtectStructs[hitter].helpingHand
++        || SGTacticalRecoveryEarly(helper,hitter,MOVE_HELPING_HAND,attack)
++        || attack<=MOVE_NONE || attack>=MOVES_COUNT || GetMoveEffect(attack)!=EFFECT_HIT
++        || GetMoveTarget(attack)!=TARGET_SELECTED || GetMoveStrikeCount(attack)>1
++        || MoveMakesContact(attack) || MoveIgnoresTargetAbility(attack) || GetMoveAdditionalEffectCount(attack)
++        || !SG133StableActiveType(hitter,attack) || GetMoveType(attack)==TYPE_WATER) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_MOLD_BREAKER) || SGTacticalTrait(b,ABILITY_TERAVOLT)
++            || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_OVERLOAD)
++            || SGTacticalTrait(b,ABILITY_AURA_SHIELD) || SGTacticalTrait(b,ABILITY_STONE_FACE)
++            || SGTacticalTrait(b,ABILITY_REBORN) || SGTacticalTrait(b,ABILITY_STYGIAN)
++            || SGTacticalTrait(b,ABILITY_NINE_LIVES) || SGTacticalTrait(b,ABILITY_AEGIS)
++            || SGTacticalTrait(b,ABILITY_DISGUISE) || SGTacticalTrait(b,ABILITY_ICE_FACE)
++            || SGTacticalTrait(b,ABILITY_NULL_SPACE) || SGTacticalTrait(b,ABILITY_TIDAL_DEITY)
++            || SGTacticalTrait(b,ABILITY_PRESSURE) || SGTacticalTrait(b,ABILITY_INNARDS_OUT)
++            || gBattleMons[b].volatiles.disabledMove
++            || gBattleMons[b].volatiles.encoreTimer || gBattleMons[b].volatiles.tauntTimer) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++    }
++
++    bool32 absorbed=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[helper].moves[j];
++        if (!SGTacticalMovePPAvailable(helper,j) || m==MOVE_HELPING_HAND) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
++            || MoveMakesContact(m) || MoveIgnoresTargetAbility(m) || GetMoveType(m)!=TYPE_WATER) return FALSE;
++        absorbed=TRUE;
++    }
++    if (!absorbed) return FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (SGTacticalMovePPAvailable(hitter,j) && gBattleMons[hitter].moves[j]!=attack) return FALSE;
++    enum Type ht[3],ot[3];GetBattlerTypes(hitter,FALSE,ht);GetBattlerTypes(foe,FALSE,ot);
++    u32 hp=gBattleMons[foe].hp;
++    if (!hp || hp!=SGTacticalFocusHP(foe) || SG143Accuracy(hitter,foe,attack)!=100
++        || SGTacticalAttackCost(hitter,foe,attack,hp)
++        || !SGTacticalBeforeThreats(hitter,foe,attack)) return FALSE;
++    struct SGTacticalPlan p={attack,foe};
++    u32 low=SGTacticalPartnerHit(helper,foe,&p);
++    /* This is action dominance, not a KO forecast: the only other helper
++     * actions are absorbed, while a real ally attack does positive damage.
++     * Do not credit an assumed future buff, damage roll or turn count. */
++    if (!low || low>=hp) return FALSE;
++    bool32 known=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
++        enum Move m=gBattleMons[foe].moves[j];known=TRUE;
++        enum MoveTarget kind=GetBattlerMoveTargetType(foe,m);
++        if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(foe,m)
++            || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresTargetAbility(m)
++            || GetMoveAdditionalEffectCount(m) || kind!=GetMoveTarget(m)
++            || (kind!=TARGET_BOTH && kind!=TARGET_SELECTED)) return FALSE;
++    }
++    if (!known) return FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v);
++        u32 hit=max(t.physical,t.special),full=SGTacticalPressure(v,vt);
++        if (!t.known || full>=65535 || full!=hit) return FALSE;
++    }
++    return TRUE;
++}
++
+ static bool32 SG137HelpingRescue(enum BattlerId helper, enum BattlerId foe, enum Move attack)
+ {
+     enum BattlerId hitter = helper ^ 2;
+@@ -10925,7 +11014,7 @@
+         for (u32 f = 1; f < 4; f += 2)
+             for (u32 i = 0; i < MAX_MON_MOVES; i++)
+                 if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
+-                    && SG137HelpingRescue(battler ^ 2, f, info->moves[i]))
++                    && (SG137HelpingRescue(battler ^ 2, f, info->moves[i]) || SG210AbsorbedHelpingPreference(battler ^ 2, f, info->moves[i])))
+                 { bestSlot = i; bestTarget = f; goto sg137_selected; }
+     }
+     if (forecast || (prior && (prior->target == 1 || prior->target == 3)))
+@@ -10937,7 +11026,7 @@
+                 {
+                     enum Move attack = gBattleMons[battler ^ 2].moves[j];
+                     if ((!prior || (prior->target == f && prior->move == attack))
+-                        && SG137HelpingRescue(battler, f, attack))
++                        && (SG137HelpingRescue(battler, f, attack) || SG210AbsorbedHelpingPreference(battler, f, attack)))
+                     { bestSlot = i; bestTarget = battler ^ 2; goto sg137_selected; }
+                 }
+         }
+@@ -10948,7 +11037,7 @@
+         for (u32 f = 1; f < 4; f += 2)
+             for (u32 i = 0; i < MAX_MON_MOVES; i++)
+                 if (!(r->unusableMask & (1u << i)) && info->currentPp[i]
+-                    && SG137HelpingRescue(battler ^ 2, f, info->moves[i]))
++                    && (SG137HelpingRescue(battler ^ 2, f, info->moves[i]) || SG210AbsorbedHelpingPreference(battler ^ 2, f, info->moves[i])))
+                 { bestSlot = i; bestTarget = f; goto sg137_selected; }
+     /* Speed control follows the same real-receipt ownership boundary as
+      * Helping Hand. Tailwind is self-targeted; enemy drops target the threat. */
