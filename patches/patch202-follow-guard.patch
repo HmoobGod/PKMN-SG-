@@ -1,0 +1,209 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2010,7 +2010,23 @@
+     SG_RECEIPT_SWITCH
+ };
+ 
+-static EWRAM_DATA struct
++
++
++/* Preserve the exact certified receipt storage order independently of
++ * GCC's IPA discovery order. No field, size, initializer or ownership change. */
++#if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
++static EWRAM_DATA __attribute__((no_reorder)) struct
++{
++    const struct BattleResources *resources;
++    u16 turn;
++    u8 party[4];
++    u8 selected;
++    u16 move[2];
++    u8 target[2];
++    u8 planLiveMask[2];
++} sSGDoubleNotice = {0};
++#endif
++static EWRAM_DATA __attribute__((no_reorder)) struct
+ {
+     const struct BattleResources *resources;
+     u16 turn;
+@@ -2020,6 +2036,26 @@
+     u8 unusableMask;
+     u8 payload[4 + sizeof(struct ChooseMoveStruct)];
+ } sSGReconstructionReceipt = {0};
++#if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
++struct SGDoubleReceipt
++{
++    const struct BattleResources *resources;
++    u16 turn;
++    u8 party[4];
++    u8 liveMask;
++    u8 phase;
++    u8 unusableMask;
++    u8 payload[4 + sizeof(struct ChooseMoveStruct)];
++};
++static EWRAM_DATA __attribute__((no_reorder)) struct SGDoubleReceipt sSGDoubleReceipts[2] = {0};
++#endif
++static EWRAM_DATA __attribute__((no_reorder)) bool8 sSGNonChoiceAutoUsed = FALSE;
++static EWRAM_DATA __attribute__((no_reorder)) struct
++{
++    const struct BattleResources *resources;
++    u16 playerParty;
++    u16 foeParty;
++} sSGTrainerNotice = {0};
+ 
+ /* Patch103: ordinary trainer doubles may face a completed opponent Mega.
+  * Native active party gimmick and live form must agree; player gimmicks,
+@@ -2038,31 +2074,12 @@
+ }
+ 
+ #if SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+-struct SGDoubleReceipt
+-{
+-    const struct BattleResources *resources;
+-    u16 turn;
+-    u8 party[4];
+-    u8 liveMask;
+-    u8 phase;
+-    u8 unusableMask;
+-    u8 payload[4 + sizeof(struct ChooseMoveStruct)];
+-};
+-static EWRAM_DATA struct SGDoubleReceipt sSGDoubleReceipts[2] = {0};
++
+ 
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+ /* Dialogue-only witness: independent of both selection receipts and save data.
+  * Both player returns must succeed in the same native turn. */
+-static EWRAM_DATA struct
+-{
+-    const struct BattleResources *resources;
+-    u16 turn;
+-    u8 party[4];
+-    u8 selected;
+-    u16 move[2];
+-    u8 target[2];
+-    u8 planLiveMask[2];
+-} sSGDoubleNotice = {0};
++
+ 
+ void SGReconstructionForgetDoubleNotice(void)
+ {
+@@ -2209,16 +2226,11 @@
+ #endif
+ 
+ /* This is a dialogue-only witness, not a selection receipt or save field. */
+-static EWRAM_DATA bool8 sSGNonChoiceAutoUsed = FALSE;
++
+ 
+ /* Native end-turn order can advance before the replacement/victory script.
+  * Keep separate message provenance, never reuse a move-selection receipt. */
+-static EWRAM_DATA struct
+-{
+-    const struct BattleResources *resources;
+-    u16 playerParty;
+-    u16 foeParty;
+-} sSGTrainerNotice = {0};
++
+ 
+ void SGReconstructionForgetTrainerNotice(void)
+ {
+@@ -8955,6 +8967,92 @@
+     return rescue;
+ }
+ 
++/* Patch202 separate late follow-up: a single surviving foe, only covered
++ * ordinary spread attacks, a full-current-HP two-hit bound and no residual pressure. */
++static bool32 SG202FollowGuardKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
++{
++    enum BattlerId hitter=setter^2;
++    if (guard!=MOVE_WIDE_GUARD || GetMoveEffect(guard)!=EFFECT_PROTECT
++        || GetMoveProtectMethod(guard)!=PROTECT_WIDE_GUARD || GetConfig(B_WIDE_GUARD)<GEN_6
++        || GetBattlerMoveTargetType(setter,guard)!=TARGET_USER || !gBattleTurnCounter
++        || (SGDoubleLiveMask()!=(5|(1u<<foe))) || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || !SG161DropKOAvailable(setter,guard) || !SG161DropKOAvailable(hitter,attack)
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetMoveStrikeCount(attack)>1 || MoveMakesContact(attack) || MoveIgnoresTargetAbility(attack)
++        || GetMoveAdditionalEffectCount(attack) || !SG133StableActiveType(hitter,attack)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_MOLD_BREAKER) || SGTacticalTrait(b,ABILITY_TERAVOLT)
++            || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_OVERLOAD)
++            || SGTacticalTrait(b,ABILITY_AURA_SHIELD) || SGTacticalTrait(b,ABILITY_STONE_FACE)
++            || SGTacticalTrait(b,ABILITY_REBORN) || SGTacticalTrait(b,ABILITY_STYGIAN)
++            || SGTacticalTrait(b,ABILITY_NINE_LIVES) || SGTacticalTrait(b,ABILITY_AEGIS)
++            || SGTacticalTrait(b,ABILITY_DISGUISE) || SGTacticalTrait(b,ABILITY_ICE_FACE)
++            || SGTacticalTrait(b,ABILITY_NULL_SPACE) || SGTacticalTrait(b,ABILITY_TIDAL_DEITY)) return FALSE;
++        for (u32 i=0;i<MAX_MON_ITEMS;i++) if (gBattleMons[b].items[i]!=ITEM_NONE) return FALSE;
++    }
++    struct SGTacticalPlan p={attack,foe};
++    u32 hp=gBattleMons[foe].hp,low=SGTacticalPartnerHit(setter,foe,&p);
++    if (!hp || hp!=SGTacticalFocusHP(foe) || !low || low>=hp || low*2<hp || !SG145InspectedTraits(foe)
++        || SG143Accuracy(hitter,foe,attack)!=100 || SGTacticalAttackCost(hitter,foe,attack,hp)
++        || GetBattlerMoveTargetType(hitter,attack)!=TARGET_SELECTED
++        || SGTacticalTrait(foe,ABILITY_STURDY) || SGTacticalTrait(foe,ABILITY_MULTISCALE)
++        || SGTacticalTrait(foe,ABILITY_SHADOW_SHIELD)) return FALSE;
++    /* The two-hit path is allowed only if the hitter acts before every
++     * surviving option on the following turn. No repeat guard credit. */
++    bool32 pp=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (gBattleMons[hitter].moves[j]==attack && gBattleMons[hitter].pp[j]>=2) pp=TRUE;
++    if (!pp || !SGTacticalBeforeThreats(hitter,foe,attack)) return FALSE;
++    enum Type st[3],ot[3]; GetBattlerTypes(setter,FALSE,st); GetBattlerTypes(foe,FALSE,ot);
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[setter].moves[j];
++        if (!SGTacticalMovePPAvailable(setter,j) || m==guard) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(setter,m)
++            || SG144AlternateMayKO(setter,foe,m,st)) return FALSE;
++        if (SGTacticalAccuracy(setter,foe,m)==100 && SGTacticalBeforeThreats(setter,foe,m)
++            && SGTacticalPlainRange(setter,foe,m,st).low+low>=hp) return FALSE;
++    }
++    bool32 known=FALSE,rescue=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
++        enum Move m=gBattleMons[foe].moves[j]; known=TRUE;
++        enum MoveTarget kind=GetBattlerMoveTargetType(foe,m);
++        if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(foe,m)
++            || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresProtect(m)
++            || MoveIgnoresTargetAbility(m) || GetMoveAdditionalEffectCount(m)
++            || kind!=GetMoveTarget(m) || kind!=TARGET_BOTH
++            || SGTacticalRecoveryEarly(setter,foe,guard,m)) return FALSE;
++        for (u32 v=0;v<4;v+=2)
++        {
++            enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++            if (SGTacticalDamage(foe,v,m,ot,vt)>=gBattleMons[v].hp) rescue=TRUE;
++        }
++    }
++    if (!known || !rescue) return FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        struct SGTacticalThreat t=SGTacticalReadThreat(foe,v);
++        u32 full=SGTacticalPressure(v,vt);
++        if (!t.known || full>=65535 || full!=max(t.physical,t.special)) return FALSE;
++    }
++    return TRUE;
++}
++
+ /* Patch168: late-turn denial plus a distinct timely KO. Retain the worst
+  * legal alternative attack after Disable (or the actual last attack after
+  * Encore); reserve twice its ordinary damage for conditional critical risk.
+@@ -10478,7 +10576,7 @@
+                         if ((guard!=MOVE_WIDE_GUARD && guard!=MOVE_QUICK_GUARD) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:guard)
+                                 || prior->target!=(battler==h?f:h)))) continue;
+-                        if (SG199WideGuardKO(h,f,guard,attack))
++                        if (SG199WideGuardKO(h,f,guard,attack) || SG202FollowGuardKO(h,f,guard,attack))
+                         { bestSlot=mine; bestTarget=battler==h?h:f; goto sg137_selected; }
+                     }
+     /* Forecast a screen/KO pair, but second selection must independently
