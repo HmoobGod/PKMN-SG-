@@ -1,0 +1,40 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -8844,8 +8844,10 @@
+ static bool32 SG199WideGuardKO(enum BattlerId setter, enum BattlerId foe, enum Move guard, enum Move attack)
+ {
+     enum BattlerId hitter=setter^2, other=foe^2;
+-    if (guard!=MOVE_WIDE_GUARD || GetMoveEffect(guard)!=EFFECT_PROTECT
+-        || GetMoveProtectMethod(guard)!=PROTECT_WIDE_GUARD || GetConfig(B_WIDE_GUARD)<GEN_6
++    bool32 quick=guard==MOVE_QUICK_GUARD;
++    if ((!quick && guard!=MOVE_WIDE_GUARD) || GetMoveEffect(guard)!=EFFECT_PROTECT
++        || (quick ? (GetMoveProtectMethod(guard)!=PROTECT_QUICK_GUARD || GetConfig(B_QUICK_GUARD)<GEN_6)
++                  : (GetMoveProtectMethod(guard)!=PROTECT_WIDE_GUARD || GetConfig(B_WIDE_GUARD)<GEN_6))
+         || GetBattlerMoveTargetType(setter,guard)!=TARGET_USER || gBattleTurnCounter
+         || SGDoubleLiveMask()!=15 || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
+         || !IsOnPlayerSide(setter) || IsOnPlayerSide(foe) || CountUsablePartyMons(1)
+@@ -8882,11 +8884,14 @@
+             if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
+             enum Move m=gBattleMons[f].moves[j];known=TRUE;
+             enum MoveTarget kind=GetBattlerMoveTargetType(f,m);
+-            if (f==other && kind==TARGET_SELECTED) mixed=TRUE;
++            if (!quick && f==other && kind==TARGET_SELECTED) mixed=TRUE;
+             if (GetMoveEffect(m)!=EFFECT_HIT || !SG133StableActiveType(f,m)
+                 || GetMoveStrikeCount(m)>1 || MoveMakesContact(m) || MoveIgnoresProtect(m)
+                 || MoveIgnoresTargetAbility(m) || GetMoveAdditionalEffectCount(m)
+                 || kind!=GetMoveTarget(m) || (kind!=TARGET_BOTH && kind!=TARGET_SELECTED)
++                /* Quick Guard covers positive native priority only; all
++                 * options of the surviving foe must be covered. */
++                || (quick && f==other && GetMovePriority(m)<=0)
+                 || SGTacticalRecoveryEarly(setter,f,guard,m)) return FALSE;
+         }
+         if (!known) return FALSE;
+@@ -10470,7 +10475,7 @@
+                     {
+                         enum Move guard=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                         u8 mine=battler==h?i:j;
+-                        if (guard!=MOVE_WIDE_GUARD || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        if ((guard!=MOVE_WIDE_GUARD && guard!=MOVE_QUICK_GUARD) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:guard)
+                                 || prior->target!=(battler==h?f:h)))) continue;
+                         if (SG199WideGuardKO(h,f,guard,attack))
