@@ -1,0 +1,32 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -2419,7 +2419,6 @@
+         || (foe != 1 && foe != 3) || printer != foe || !IsBattlerAlive(foe)
+         || !IsBattlerAlive(0) || !IsBattlerAlive(2)
+         || (gAbsentBattlerFlags & 5) || (gAbsentBattlerFlags & (1u << foe))
+-        || sSGDoubleNotice.planLiveMask[0] != 15 || sSGDoubleNotice.planLiveMask[1] != 15
+         || gBattleStruct->gimmick.playerSelect || gBattleStruct->gimmick.toActivate
+         || gBattleStruct->descriptionSubmenu || gBattleStruct->zmove.viewing
+         || !InBattleRunningActions() || gBattlescriptCurrInstr != BattleScript_MoveUsedIsDisabled + 3
+@@ -2428,6 +2427,21 @@
+         || gCurrentMove == MOVE_NONE || gCurrentMove >= MOVES_COUNT || gCurrentMove != gChosenMove
+         || gBattleMons[foe].volatiles.disabledMove != gCurrentMove || !gBattleMons[foe].volatiles.disableTimer)
+         return FALSE;
++    /* Patch208: a native last-move failure after a prior-turn KO still
++     * has two genuine owned selections. Admit only the exact live mask
++     * for the surviving opponent, with the other enemy already absent
++     * and fainted, never an in-turn retarget or an unowned action. */
++    u8 mask = sSGDoubleNotice.planLiveMask[0];
++    if (mask != sSGDoubleNotice.planLiveMask[1]) return FALSE;
++    if (mask != 15)
++    {
++        enum BattlerId other = foe ^ 2;
++        if (mask != (5 | (1u << foe)) || SGDoubleLiveMask() != mask
++            || gAbsentBattlerFlags != (1u << other) || gBattleMons[other].hp
++            || gBattlerPartyIndexes[other] >= PARTY_SIZE
++            || GetMonData(&gEnemyParty[gBattlerPartyIndexes[other]], MON_DATA_HP)
++            || CountUsablePartyMons(1)) return FALSE;
++    }
+     for (u32 i = 0; i < 4; i++)
+         if (gBattlerPartyIndexes[i] >= PARTY_SIZE || gBattlerPartyIndexes[i] != sSGDoubleNotice.party[i]
+             || ((i & 1) && IsMonShiny(&gEnemyParty[gBattlerPartyIndexes[i]]))) return FALSE;
