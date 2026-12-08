@@ -1,0 +1,116 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -24217,6 +24217,80 @@
+     }
+     return ownKnown && sum+burn+selfCost < (gBattleMons[ally].hp+1)/2;
+ }
++/* Patch212: a purely offensive self-setup cannot keep a battler alive
++ * against a confirmed lethal ordinary hit. Permit the existing native
++ * reserve path in a clean later-turn single-survivor scope, without
++ * crediting any future partner action or changing the switch receipt. */
++static bool32 SG212OffensiveSetupEscape(enum BattlerId actor, enum BattlerId foe)
++{
++    enum BattlerId ally=actor^2, other=foe^2;
++    const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor), *ar=SGDoubleReceiptFor(ally);
++    struct SGTacticalPlan plan;
++    if (!gBattleTurnCounter || !r || !ar || !SGDoubleSameContext(actor,r)
++        || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
++        || !SGDoubleScope(ally) || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&plan))
++        || SGDoubleLiveMask()!=(5|(1u<<foe)) || gAbsentBattlerFlags!=(1u<<other)
++        || gBattleMons[other].hp || CountUsablePartyMons(1) || gBattlerPartyIndexes[other]>=PARTY_SIZE
++        || GetMonData(&gEnemyParty[gBattlerPartyIndexes[other]],MON_DATA_HP)
++        || gFieldStatuses || gBattleWeather || gSideStatuses[0] || gSideStatuses[1]
++        || SGTacticalPendingDamage(actor) || SGTacticalPendingDamage(ally)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.transformed
++            || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++            || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_TIME_SPIRAL) || SGTacticalTrait(b,ABILITY_PRESSURE)) return FALSE;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
++    }
++    enum Type ft[3],at[3],pt[3];GetBattlerTypes(foe,FALSE,ft);GetBattlerTypes(actor,FALSE,at);GetBattlerTypes(ally,FALSE,pt);
++    bool32 known=FALSE,setup=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
++        enum Move m=gBattleMons[foe].moves[j];known=TRUE;
++        if (!SG129Plain(m) || !SG133StableActiveType(foe,m) || MoveIgnoresTargetAbility(m)
++            || SGTacticalTrait(foe,ABILITY_MOLD_BREAKER) || SGTacticalTrait(foe,ABILITY_TERAVOLT)
++            || SGTacticalTrait(foe,ABILITY_TURBOBLAZE) || SG143Accuracy(foe,actor,m)!=100
++            || SGTacticalDamageRange(foe,actor,m,ft,at).low<gBattleMons[actor].hp) return FALSE;
++        /* This new path requires genuine immunity on the remaining ally,
++         * not an underestimated damage forecast or a promised partner KO. */
++        enum Type t=GetMoveType(m);
++        if (SGTacticalTypeModifier(t,pt)!=0
++            && !(t==TYPE_ELECTRIC && (SG143Trait(ally,ABILITY_VOLT_ABSORB)
++                                     || SG143Trait(ally,ABILITY_MOTOR_DRIVE)))) return FALSE;
++    }
++    if (!known) return FALSE;
++    u32 combined=0;
++    for (u32 b=0;b<4;b+=2)
++    {
++        enum Type bt[3];GetBattlerTypes(b,FALSE,bt);u32 best=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalMovePPAvailable(b,j)) continue;
++            enum Move m=gBattleMons[b].moves[j];
++            if (b==actor && GetMoveTarget(m)==TARGET_USER && GetBattlerMoveTargetType(b,m)==TARGET_USER
++                && (GetMoveEffect(m)==EFFECT_ATTACK_UP_2 || GetMoveEffect(m)==EFFECT_SPECIAL_ATTACK_UP_2))
++            { setup=TRUE;continue; }
++            if (!SG129Plain(m) || !SG133StableActiveType(b,m) || MoveIgnoresTargetAbility(m)
++                || SGTacticalAttackCost(b,foe,m,gBattleMons[foe].hp) || SGTacticalRedirectRisk(b,foe,m)) return FALSE;
++            if (SGTacticalAccuracy(b,foe,m)!=100 || !SGTacticalBeforeThreats(b,foe,m)) continue;
++            u32 power=SGTacticalMovePower(b,foe,m);
++            struct SGTacticalRange hit=SGTacticalDamageRange(b,foe,m,bt,ft);
++            if (SG143Trait(b,ABILITY_TECHNICIAN) && power<=60 && power)
++                hit=SG143DamageRollsMode(b,foe,m,bt,ft,uq4_12_multiply_by_int_half_down(UQ_4_12(1.5),power),0,NULL,FALSE,FALSE);
++            best=max(best,hit.low);
++        }
++        combined+=best;
++    }
++    return setup && combined<gBattleMons[foe].hp && gBattleMons[foe].hp==SGTacticalFocusHP(foe);
++}
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+     if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
+@@ -24230,6 +24304,7 @@
+         || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
+     enum Type own[3]; GetBattlerTypes(actor, FALSE, own);
+     u32 lethal = 0;
++    bool32 setupEscape = FALSE;
+     bool32 magnetNonSteel = FALSE;
+     for (enum BattlerId foe = 1; foe < 4; foe += 2)
+     {
+@@ -24269,7 +24344,14 @@
+                 {
+                     if (!SGTacticalMovePPAvailable(ally, j)) continue;
+                     enum Move am = gBattleMons[ally].moves[j];
+-                    if (!SG129Plain(am)) return PARTY_SIZE;
++                    if (!SG129Plain(am))
++                    {
++                        if (ally!=actor || GetMoveTarget(am)!=TARGET_USER
++                            || (GetMoveEffect(am)!=EFFECT_ATTACK_UP_2 && GetMoveEffect(am)!=EFFECT_SPECIAL_ATTACK_UP_2)
++                            || !SG212OffensiveSetupEscape(actor,foe)) return PARTY_SIZE;
++                        setupEscape=TRUE;
++                        continue;
++                    }
+                     if (SG133StableActiveType(ally, am) && SGTacticalAccuracy(ally, foe, am) >= 100
+                         && !SGTacticalRecoveryEarly(ally, foe, am, m)
+                         && SGTacticalDamageRange(ally, foe, am, at, ft).low >= SGTacticalFocusHP(foe)) return PARTY_SIZE;
+@@ -24389,7 +24471,7 @@
+             if (hit) effective++;
+             if (hit >= gBattleMons[foe].hp) ko++;
+         }
+-        if (!viable || cost >= hp / 2) continue;
++        if (!viable || cost >= hp / 2 || (setupEscape && (cost || !ko))) continue;
+         /* A modeled one-hit answer reduces exposure for the partner.
+          * It outranks excess reserve HP only after the strict survival gate. */
+         if (best == PARTY_SIZE || ko > bestKO || (ko == bestKO && effective > bestEffective)
