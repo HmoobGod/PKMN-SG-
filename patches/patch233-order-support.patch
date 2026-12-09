@@ -1,0 +1,43 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11317,7 +11317,8 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        if (SGTacticalMovePPAvailable(hitter,j)
++            && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
+@@ -11404,7 +11405,8 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        if (SGTacticalMovePPAvailable(hitter,j)
++            && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
+@@ -13115,15 +13117,17 @@
+                 {
+                     enum Move support=gBattleMons[h].moves[i], attack=gBattleMons[hitter].moves[j];
+                     u8 mine=forecast?i:j;
+-                    if (support!=MOVE_TICKLE && support!=MOVE_COACHING && support!=MOVE_AROMATIC_MIST) continue;
++                    if (support!=MOVE_TICKLE && support!=MOVE_COACHING && support!=MOVE_AROMATIC_MIST
++                        && support!=MOVE_QUASH && support!=MOVE_AFTER_YOU) continue;
+                     if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(hitter,j)
+                         || gLastMoves[h]==support) continue;
+-                    u8 supportTarget=support==MOVE_TICKLE?f:hitter;
++                    u8 supportTarget=(support==MOVE_TICKLE || support==MOVE_QUASH)?f:hitter;
+                     if (!forecast && (!prior || prior->move!=support || prior->target!=supportTarget)) continue;
+                     struct SGTacticalPlan finish={attack,f};
+                     if (SG225MistFinish(h,f,support,&finish) || SG226CoachFinish(h,f,support,&finish)
+-                        || SG227TickleFinish(h,f,support,&finish))
++                        || SG227TickleFinish(h,f,support,&finish) || SG218QuashFinish(h,f,support,&finish)
++                        || SG222AfterYouFinish(h,f,support,&finish))
+                     { bestSlot=mine;bestTarget=forecast?supportTarget:f;goto sg137_selected; }
+                 }
+     }
