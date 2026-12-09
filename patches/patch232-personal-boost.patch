@@ -1,0 +1,57 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11440,6 +11440,30 @@
+         && SGTacticalPressure(hitter,pt)==max(t.physical,t.special);
+ }
+ 
++/* Patch232: a pure personal stat increase cannot directly avert this turn's
++ * partner knockout or finish the foe. The caller still requires survival of
++ * BOTH allies, full-HP finisher coverage and native legal support. Do not
++ * dismiss copied/redirected boosts or unrelated status alternatives. */
++static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move)
++{
++    if (!IsBattleMoveStatus(move) || GetMoveTarget(move)!=TARGET_USER
++        || GetBattlerMoveTargetType(helper,move)!=TARGET_USER
++        || GetMovePriority(move)!=0 || GetMoveAdditionalEffectCount(move)
++        || !SG133StableActiveType(helper,move)) return FALSE;
++    for (u32 b=0;b<4;b++)
++        if (b!=helper && IsBattlerAlive(b)
++            && (SGTacticalTrait(b,ABILITY_DANCER) || SGTacticalTrait(b,ABILITY_OPPORTUNIST))) return FALSE;
++    switch (GetMoveEffect(move))
++    {
++    case EFFECT_ATTACK_UP: case EFFECT_ATTACK_UP_2:
++    case EFFECT_DEFENSE_UP: case EFFECT_DEFENSE_UP_2: case EFFECT_DEFENSE_UP_3:
++    case EFFECT_SPECIAL_ATTACK_UP: case EFFECT_SPECIAL_ATTACK_UP_2: case EFFECT_SPECIAL_ATTACK_UP_3:
++    case EFFECT_SPECIAL_DEFENSE_UP: case EFFECT_SPECIAL_DEFENSE_UP_2:
++        return TRUE;
++    default: return FALSE;
++    }
++}
++
+ /* Patch225: ally special-defense survival forecast; native Aromatic Mist executes. */
+ static bool32 SG225MistFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay,
+                                   const struct SGTacticalPlan *plan)
+@@ -11505,6 +11529,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
+@@ -11626,6 +11651,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
+@@ -11762,6 +11788,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
