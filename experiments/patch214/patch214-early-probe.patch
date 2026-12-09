@@ -1,0 +1,15 @@
+--- battle_util213.c
++++ battle_util214probe.c
+@@ -10886,6 +10886,12 @@
+         u32 score = SGTacticalControl(battler, foe, move, foeTypes, bestDamage);
+         if (!single && SG211LatePhysicalDrop(battler,foe,move,plan)) score=max(score,15500);
+         if (!single && SG213LateSpeedRescue(battler,foe,move,plan)) score=max(score,15600);
++        /* Lab-only counterfactual: test the early drop, not an acceptance rule. */
++        if (!single && !gBattleTurnCounter && move==MOVE_EERIE_IMPULSE && SGDoubleLiveMask()==15
++            && SGTacticalAccuracy(battler,foe,move)==100 && SGTacticalBeforeThreats(battler,foe,move)
++            && SGTacticalReadThreat(foe,battler^2).special > SGTacticalReadThreat(foe^2,battler^2).special
++            && SGTacticalReadThreat(foe,battler^2).special > SGTacticalReadThreat(foe,battler^2).physical)
++            score=max(score,30000);
+         if (!bestDamage && score && plan && plan->move > MOVE_NONE && plan->move < MOVES_COUNT
+             && !IsBattleMoveStatus(plan->move) && GetMoveEffect(plan->move) == EFFECT_HIT
+             && GetMoveTarget(plan->move) == TARGET_SELECTED)
