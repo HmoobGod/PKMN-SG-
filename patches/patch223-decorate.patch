@@ -1,0 +1,130 @@
+--- battle_util222.c
++++ battle_util223.c
+@@ -7311,6 +7311,7 @@
+ }
+ 
+ static bool32 SG222AfterYouFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay, const struct SGTacticalPlan *plan);
++static bool32 SG223DecorateFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay, const struct SGTacticalPlan *plan);
+ 
+ static u32 SGTacticalSupport(enum BattlerId battler, enum BattlerId foe, enum Move move,
+                             const struct ChooseMoveStruct *info, u8 mask,
+@@ -7324,7 +7325,8 @@
+         return SGTacticalAllyHeal(battler, foe, move, plan, target);
+     if (move == MOVE_LIFE_DEW)
+         return SGTacticalLifeDew(battler, foe, move, plan, target);
+-    if (move == MOVE_AFTER_YOU && SG222AfterYouFinish(battler,foe,move,plan))
++    if ((move == MOVE_DECORATE && SG223DecorateFinish(battler,foe,move,plan)) ||
++        (move == MOVE_AFTER_YOU && SG222AfterYouFinish(battler,foe,move,plan)))
+     {
+         *target = partner;
+         return 30000;
+@@ -11429,6 +11431,109 @@
+     }
+     if (!known || !SGTacticalRecoveryEarly(hitter,helper,attack,delay)) return FALSE;
+     struct SGTacticalThreat t=SGTacticalReadThreat(foe,hitter);
++    return t.known && max(t.physical,t.special)>=gBattleMons[hitter].hp
++        && SGTacticalPressure(hitter,pt)==max(t.physical,t.special);
++}
++
++/* Patch223 experimental: conditional ally offensive boost. */
++static bool32 SG223DecorateFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay,
++                                  const struct SGTacticalPlan *plan)
++{
++    enum BattlerId hitter=helper^2, other=foe^2;
++    if (!gBattleTurnCounter || gBattlersCount!=4 || !(gBattleTypeFlags&BATTLE_TYPE_DOUBLE)
++        || !IsOnPlayerSide(helper) || IsOnPlayerSide(foe) || SGDoubleLiveMask()!=(5|(1u<<foe))
++        || gAbsentBattlerFlags!=(1u<<other) || gBattleMons[other].hp || CountUsablePartyMons(1)
++        || GetConfig(B_BADGE_BOOST)==GEN_3
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || delay!=MOVE_DECORATE || GetMoveEffect(delay)!=EFFECT_DECORATE
++        || GetMovePriority(delay)!=0 || !SG133StableActiveType(helper,delay)
++        || !SG161DropKOAvailable(helper,delay) || GetBattlerMoveTargetType(helper,delay)!=TARGET_SELECTED
++        || GetMoveTarget(delay)!=TARGET_SELECTED || !SGTacticalReachable(helper,hitter,delay)
++        || SGTacticalAccuracy(helper,hitter,delay)!=100 || SGTacticalRedirectRisk(helper,hitter,delay)
++        || !SGTacticalBeforeThreats(helper,foe,delay)) return FALSE;
++    const struct SGDoubleReceipt *receipt=SGDoubleReceiptFor(hitter);
++    if (!receipt || !SGDoubleScope(hitter) || (!plan && receipt->phase==SG_RECEIPT_MANUAL)
++        || gBattlerPartyIndexes[other]>=PARTY_SIZE
++        || GetMonData(&gEnemyParty[gBattlerPartyIndexes[other]], MON_DATA_HP)) return FALSE;
++    enum Type ot[3],ht[3],pt[3];GetBattlerTypes(foe,FALSE,ot);GetBattlerTypes(helper,FALSE,ht);GetBattlerTypes(hitter,FALSE,pt);
++    if (SGTacticalStatusBlocked(hitter,delay,pt)
++        || SGTacticalTrait(foe,ABILITY_STURDY) || SGTacticalTrait(foe,ABILITY_DISGUISE)
++        || SGTacticalTrait(foe,ABILITY_ICE_FACE) || SGTacticalTrait(foe,ABILITY_AURA_SHIELD)
++        || SGTacticalTrait(foe,ABILITY_REBORN) || SGTacticalTrait(foe,ABILITY_STONE_FACE)
++        || SGTacticalTrait(foe,ABILITY_AEGIS) || SGTacticalTrait(foe,ABILITY_INNARDS_OUT)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++            || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_PRESSURE) || SGTacticalTrait(b,ABILITY_TIME_SPIRAL)
++            || SGTacticalPendingDamage(b) || SGTacticalResidualCost(b)) return FALSE;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
++    }
++    u32 hp=gBattleMons[foe].hp, speed=SGTacticalEffectiveSpeed(hitter), enemy=SGTacticalEffectiveSpeed(foe);
++    if (!hp || hp!=SGTacticalFocusHP(foe) || !speed || !enemy || speed<=enemy
++        || SGTacticalEffectiveSpeed(helper)<=speed) return FALSE;
++    enum Move attack=MOVE_NONE; u32 directHigh=0;
++    enum BattlerId saved=gPotentialItemEffectBattler;
++    u32 unusable=CheckMoveLimitations(hitter,0,MOVE_LIMITATIONS_ALL);
++    gPotentialItemEffectBattler=saved;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (SGTacticalMovePPAvailable(hitter,j))
++        {
++            if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
++            attack=gBattleMons[hitter].moves[j];
++        }
++        if (!SGTacticalMovePPAvailable(helper,j)) continue;
++        enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
++            || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
++            || SGTacticalAttackCost(helper,foe,m,hp) || SG144AlternateMayKO(helper,foe,m,ht)) return FALSE;
++        directHigh=max(directHigh,SGTacticalPlainRange(helper,foe,m,ht).high);
++        if (SGTacticalTrait(helper,ABILITY_TECHNICIAN) && SGTacticalMovePower(helper,foe,m)<=60) return FALSE;
++        struct SG143Odds odds=SG143CritOdds(helper,foe,m);
++        if (!odds.denominator || (odds.numerator && SG143DamageRollsMode(helper,foe,m,ht,ot,SGTacticalMovePower(helper,foe,m),0,NULL,TRUE,FALSE).high>=hp)) return FALSE;
++    }
++    if (attack==MOVE_NONE || (plan && (plan->move!=attack || plan->target!=foe))
++        || GetMoveEffect(attack)!=EFFECT_HIT || GetMoveTarget(attack)!=TARGET_SELECTED
++        || GetBattlerMoveTargetType(hitter,attack)!=TARGET_SELECTED || GetMovePriority(attack)!=0
++        || GetMoveStrikeCount(attack)>1 || !SG133StableActiveType(hitter,attack) 
++        || MoveIgnoresTargetAbility(attack) || MoveMakesContact(attack) || SGTacticalAttackCost(hitter,foe,attack,hp)) return FALSE;
++    for (u32 k=0;k<GetMoveAdditionalEffectCount(attack);k++)
++        if (GetMoveAdditionalEffectById(attack,k)->moveEffect!=MOVE_EFFECT_PARALYSIS) return FALSE;
++    if (SGTacticalTrait(hitter,ABILITY_CONTRARY) || SGTacticalTrait(hitter,ABILITY_SIMPLE)
++        || (SGTacticalTrait(hitter,ABILITY_TECHNICIAN) && SGTacticalMovePower(hitter,foe,attack)<=60)
++        || SGTacticalTrait(foe,ABILITY_UNAWARE) || SGTacticalTrait(hitter,ABILITY_UNAWARE)
++        || SGTacticalTrait(hitter,ABILITY_MAGIC_BOUNCE) || SGTacticalTrait(hitter,ABILITY_MIRROR_ARMOR)
++        || SGTacticalRedirectRisk(hitter,foe,attack) || !SGTacticalReachable(hitter,foe,attack)
++        || !SG161DropKOAvailable(hitter,attack) || SGTacticalAccuracy(hitter,foe,attack)!=100) return FALSE;
++    enum Stat stat=IsBattleMovePhysical(attack)?STAT_ATK:STAT_SPATK;
++    int stage=gBattleMons[hitter].statStages[stat];
++    if (stage<0 || stage>MAX_STAT_STAGE-2) return FALSE;
++    u32 base=stat==STAT_ATK?gBattleMons[hitter].attack:gBattleMons[hitter].spAttack;
++    u32 boosted=base*gStatStageRatios[stage+2][0]/gStatStageRatios[stage+2][1];
++    struct SGTacticalRange before=SGTacticalPlainRange(hitter,foe,attack,pt);
++    struct SGTacticalRange after=SG143DamageRollsMode(hitter,foe,attack,pt,ot,SGTacticalMovePower(hitter,foe,attack),boosted,NULL,FALSE,FALSE);
++    if (!before.low || before.high+directHigh>=hp || after.low<hp) return FALSE;
++    bool32 known=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(foe,j)) continue;
++        enum Move m=gBattleMons[foe].moves[j];known=TRUE;
++        if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED || GetMovePriority(m)!=0
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(foe,m) || GetMoveAdditionalEffectCount(m)
++            || MoveIgnoresTargetAbility(m) || SGTacticalRecoveryEarly(hitter,foe,attack,m)) return FALSE;
++    }
++    if (!known || !SGTacticalRecoveryEarly(hitter,helper,attack,delay)) return FALSE;
++    struct SGTacticalThreat t=SGTacticalReadThreat(foe,hitter);
+     return t.known && max(t.physical,t.special)>=gBattleMons[hitter].hp
+         && SGTacticalPressure(hitter,pt)==max(t.physical,t.special);
+ }
