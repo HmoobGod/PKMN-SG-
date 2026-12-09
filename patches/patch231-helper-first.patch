@@ -1,0 +1,38 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13071,6 +13071,35 @@
+                             }
+         }
+     }
++    /* Patch231: first support selection may forecast an exact legal finishing
++     * slot in a multi-move partner. The second actor independently validates
++     * the real support receipt against its own native request and PP mask.
++     * Keep this behind the established direct and cooperative overrides. */
++    if (!screenFound && (forecast || prior) && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
++    {
++        enum BattlerId f=IsBattlerAlive(1)?1:3;
++        enum BattlerId h=forecast?battler:(battler^2), hitter=h^2;
++        u32 available=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (SGTacticalMovePPAvailable(hitter,j)) available++;
++        if (available>1)
++            for (u32 i=0;i<MAX_MON_MOVES;i++)
++                for (u32 j=0;j<MAX_MON_MOVES;j++)
++                {
++                    enum Move support=gBattleMons[h].moves[i], attack=gBattleMons[hitter].moves[j];
++                    u8 mine=forecast?i:j;
++                    if (support!=MOVE_TICKLE && support!=MOVE_COACHING && support!=MOVE_AROMATIC_MIST) continue;
++                    if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(hitter,j)
++                        || gLastMoves[h]==support) continue;
++                    u8 supportTarget=support==MOVE_TICKLE?f:hitter;
++                    if (!forecast && (!prior || prior->move!=support || prior->target!=supportTarget)) continue;
++                    struct SGTacticalPlan finish={attack,f};
++                    if (SG225MistFinish(h,f,support,&finish) || SG226CoachFinish(h,f,support,&finish)
++                        || SG227TickleFinish(h,f,support,&finish))
++                    { bestSlot=mine;bestTarget=forecast?supportTarget:f;goto sg137_selected; }
++                }
++    }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
