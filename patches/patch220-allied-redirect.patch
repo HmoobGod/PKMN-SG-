@@ -1,0 +1,30 @@
+--- battle_util219final.c
++++ battle_util220.c
+@@ -5478,8 +5478,26 @@
+ static bool32 SGTacticalRedirectRisk(enum BattlerId actor, enum BattlerId foe, enum Move move)
+ {
+     if (gBattlersCount != 4 || !(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
+-        || !IsBattlerAlive(foe ^ 2) || IsBattleMoveStatus(move)
++        || IsBattleMoveStatus(move)
+         || GetBattlerMoveTargetType(actor, move) != TARGET_SELECTED) return FALSE;
++    /* A live allied redirector does not disappear when the second foe faints.
++     * Forecast risk only; never change native target execution. */
++    if (!IsBattlerAlive(foe ^ 2))
++    {
++        enum BattlerId ally = actor ^ 2;
++        enum Type type = GetMoveType(move);
++        enum BattleMoveEffects effect = GetMoveEffect(move);
++        if (B_REDIRECT_ABILITY_ALLIES < GEN_4 || !IsBattlerAlive(ally)
++            || gSideTimers[GetBattlerSide(foe)].followmeTimer
++            || SGTacticalTrait(actor, ABILITY_PROPELLER_TAIL) || SGTacticalTrait(actor, ABILITY_STALWART)
++            || effect == EFFECT_SNIPE_SHOT || effect == EFFECT_PLEDGE || effect == EFFECT_TEATIME)
++            return FALSE;
++        return (type == TYPE_ELECTRIC && SGTacticalTrait(ally, ABILITY_LIGHTNING_ROD)
++                    && !SGTacticalTrait(foe, ABILITY_LIGHTNING_ROD))
++            || (type == TYPE_WATER && SGTacticalTrait(ally, ABILITY_STORM_DRAIN)
++                    && !SGTacticalTrait(foe, ABILITY_STORM_DRAIN)
++                    && !(SGTacticalTrait(actor, ABILITY_MONSOON) && gBattleWeather & B_WEATHER_RAIN));
++    }
+     if (gSideTimers[GetBattlerSide(foe)].followmeTimer) return TRUE;
+     if (SGTacticalTrait(actor, ABILITY_PROPELLER_TAIL) || SGTacticalTrait(actor, ABILITY_STALWART))
+         return FALSE;
