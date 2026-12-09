@@ -1,0 +1,41 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11494,7 +11494,11 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        /* Patch230: an exact same-context partner plan identifies the move.
++         * With no plan retain the original sole PP-backed move requirement.
++         * Never credit an unusable planned slot or a different target. */
++        if (SGTacticalMovePPAvailable(hitter,j)
++            && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
+@@ -11611,7 +11615,11 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        /* Patch230: an exact same-context partner plan identifies the move.
++         * With no plan retain the original sole PP-backed move requirement.
++         * Never credit an unusable planned slot or a different target. */
++        if (SGTacticalMovePPAvailable(hitter,j)
++            && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
+@@ -11743,7 +11751,11 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        /* Patch230: an exact same-context partner plan identifies the move.
++         * With no plan retain the original sole PP-backed move requirement.
++         * Never credit an unusable planned slot or a different target. */
++        if (SGTacticalMovePPAvailable(hitter,j)
++            && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
