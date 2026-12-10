@@ -1,0 +1,51 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12804,7 +12804,8 @@
+ static bool32 SG247ProtectedFinisher(enum BattlerId h, enum BattlerId f, enum Move screen, enum Move attack)
+ {
+     enum BattlerId a=h^2,w=f^2;
+-    bool32 physical=screen==MOVE_REFLECT, healing=screen==MOVE_HEAL_PULSE;
++    bool32 physical=screen==MOVE_REFLECT, dew=screen==MOVE_LIFE_DEW;
++    bool32 healing=screen==MOVE_HEAL_PULSE || dew;
+     /* Patch249: evaluate the actual ally-targeted Heal Pulse as a capped
+      * pre-hit HP gain, not a reduction in enemy damage or a live HP write. */
+     if ((!physical && screen!=MOVE_LIGHT_SCREEN && !healing) || gBattleTurnCounter || SGDoubleLiveMask()!=15
+@@ -12812,14 +12813,14 @@
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || CountUsablePartyMons(0) || CountUsablePartyMons(1) || B_AFFECTION_MECHANICS
+         || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
+-        || GetMoveEffect(screen)!=(healing?EFFECT_HEAL_PULSE:(physical?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN))
+-        || GetBattlerMoveTargetType(h,screen)!=(healing?TARGET_SELECTED:TARGET_USER) || !SG247Legal(h,screen)
++        || GetMoveEffect(screen)!=(healing?(dew?EFFECT_LIFE_DEW:EFFECT_HEAL_PULSE):(physical?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN))
++        || GetBattlerMoveTargetType(h,screen)!=(healing && !dew?TARGET_SELECTED:TARGET_USER) || !SG247Legal(h,screen)
+         || !SG161DropKOAvailable(h,screen) || !SG247Attack(a,f,attack) || !SG247FinishEffect(attack)
+         || SGTacticalSupportReady(a,attack)) return FALSE;
+-    if (healing && (GetMoveTarget(screen)!=TARGET_SELECTED || GetMovePriority(screen)!=0
++    if (healing && (GetMoveTarget(screen)!=(dew?TARGET_USER:TARGET_SELECTED) || GetMovePriority(screen)!=0
+         || gBattleMons[h].volatiles.healBlock || gBattleMons[a].volatiles.healBlock
+         || gBattleMons[a].hp>=gBattleMons[a].maxHP || !SGTacticalAllyHealSafe(h,a)
+-        || !SGTacticalReachable(h,a,screen) || SGTacticalRedirectRisk(h,a,screen))) return FALSE;
++        || (!dew && (!SGTacticalReachable(h,a,screen) || SGTacticalRedirectRisk(h,a,screen))))) return FALSE;
+     for (u32 b=0;b<4;b++)
+     {
+         if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
+@@ -12920,7 +12921,9 @@
+             rawSum+=raw;postSum+=post;risk+=worst;
+         }
+         u32 after=own;
+-        if (healing && v==a) after=min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2);
++        /* Life Dew heals each recipient separately; no pooled HP credit. */
++        if (dew || (healing && v==a))
++            after=min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/(dew?4:2));
+         if (full>rawSum || postSum>=after || risk>1000) return FALSE;
+     }
+     return rescue;
+@@ -13477,7 +13480,7 @@
+                     {
+                         enum Move screen=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+                         u8 mine=battler==h?i:j, supportTarget=screen==MOVE_HEAL_PULSE?(h^2):h;
+-                        if ((screen!=MOVE_REFLECT && screen!=MOVE_LIGHT_SCREEN && screen!=MOVE_HEAL_PULSE)
++                        if ((screen!=MOVE_REFLECT && screen!=MOVE_LIGHT_SCREEN && screen!=MOVE_HEAL_PULSE && screen!=MOVE_LIFE_DEW)
+                             || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:screen)
+                                 || prior->target!=(battler==h?f:supportTarget)))) continue;
