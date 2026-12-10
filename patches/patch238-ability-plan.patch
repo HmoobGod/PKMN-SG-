@@ -1,0 +1,32 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11199,7 +11199,7 @@
+     gPotentialItemEffectBattler=saved;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+-        if (SGTacticalMovePPAvailable(hitter,j))
++        if (SGTacticalMovePPAvailable(hitter,j) && (!plan || gBattleMons[hitter].moves[j]==plan->move))
+         {
+             if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+             attack=gBattleMons[hitter].moves[j];
+@@ -13286,17 +13286,17 @@
+                     u8 mine=forecast?i:j;
+                     if (support!=MOVE_TICKLE && support!=MOVE_COACHING && support!=MOVE_AROMATIC_MIST
+                         && support!=MOVE_QUASH && support!=MOVE_AFTER_YOU
+-                        && support!=MOVE_DECORATE && support!=MOVE_FAKE_TEARS) continue;
++                        && support!=MOVE_DECORATE && support!=MOVE_FAKE_TEARS && support!=MOVE_GASTRO_ACID) continue;
+                     if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(hitter,j)
+                         || gLastMoves[h]==support) continue;
+-                    u8 supportTarget=(support==MOVE_TICKLE || support==MOVE_QUASH || support==MOVE_FAKE_TEARS)?f:hitter;
++                    u8 supportTarget=(support==MOVE_TICKLE || support==MOVE_QUASH || support==MOVE_FAKE_TEARS || support==MOVE_GASTRO_ACID)?f:hitter;
+                     if (!forecast && (!prior || prior->move!=support || prior->target!=supportTarget)) continue;
+                     struct SGTacticalPlan finish={attack,f};
+                     if (SG225MistFinish(h,f,support,&finish) || SG226CoachFinish(h,f,support,&finish)
+                         || SG227TickleFinish(h,f,support,&finish) || SG218QuashFinish(h,f,support,&finish)
+                         || SG222AfterYouFinish(h,f,support,&finish) || SG223DecorateFinish(h,f,support,&finish)
+-                        || SG224TearsFinish(h,f,support,&finish))
++                        || SG224TearsFinish(h,f,support,&finish) || SG217AbilityFinish(h,f,support,&finish))
+                     { bestSlot=mine;bestTarget=forecast?supportTarget:f;goto sg137_selected; }
+                 }
+     }
