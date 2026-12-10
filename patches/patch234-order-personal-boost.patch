@@ -1,0 +1,27 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11265,6 +11265,8 @@
+     return known && rescue;
+ }
+ 
++static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move);
++
+ /* Patch218: native Quash can postpone a lethal action; no simulated action credit. */
+ static bool32 SG218QuashFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay,
+                                   const struct SGTacticalPlan *plan)
+@@ -11325,6 +11327,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
+@@ -11413,6 +11416,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
