@@ -1,0 +1,10 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12189,6 +12189,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==soak) continue;
++        if (SG237PersonalBoostMode(helper,m,TRUE)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
