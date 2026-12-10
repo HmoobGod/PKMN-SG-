@@ -1,0 +1,74 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12155,7 +12155,7 @@
+         || SGTacticalTrait(foe,ABILITY_MULTITYPE) || SGTacticalTrait(foe,ABILITY_RKS_SYSTEM)
+         || SGTacticalTrait(foe,ABILITY_PROTEAN) || SGTacticalTrait(foe,ABILITY_LIBERO)
+         || SGTacticalTrait(foe,ABILITY_COLOR_CHANGE)) return FALSE;
+-    enum Move attack=MOVE_NONE; u32 directHigh=0;
++    enum Move attack=MOVE_NONE; u32 directHigh=0, alternateHigh=0;
+     enum BattlerId saved=gPotentialItemEffectBattler;
+     u32 unusable=CheckMoveLimitations(hitter,0,MOVE_LIMITATIONS_ALL);
+     gPotentialItemEffectBattler=saved;
+@@ -12163,8 +12163,29 @@
+     {
+         if (SGTacticalMovePPAvailable(hitter,j))
+         {
+-            if (attack!=MOVE_NONE || (unusable&(1u<<j))) return FALSE;
+-            attack=gBattleMons[hitter].moves[j];
++            enum Move m=gBattleMons[hitter].moves[j];
++            if (unusable&(1u<<j)) return FALSE;
++            if (!plan || m==plan->move)
++            {
++                if (attack!=MOVE_NONE) return FALSE;
++                attack=m;
++            }
++            else
++            {
++                /* A different available attack must not bypass the direct-pair veto. */
++                if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT
++                    || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(hitter,m)!=TARGET_SELECTED
++                    || GetMovePriority(m)!=0 || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)
++                    || !SG133StableActiveType(hitter,m) || MoveIgnoresTargetAbility(m)
++                    || !SG161DropKOAvailable(hitter,m) || SGTacticalAttackCost(hitter,foe,m,hp)
++                    || SG144AlternateMayKO(hitter,foe,m,pt)) return FALSE;
++                u32 power=SGTacticalMovePower(hitter,foe,m);
++                if (!power) return FALSE;
++                alternateHigh=max(alternateHigh,SGTacticalPlainRange(hitter,foe,m,pt).high);
++                alternateHigh=max(alternateHigh,SG143DamageRollsMode(hitter,foe,m,pt,ot,power,0,NULL,FALSE,FALSE).high);
++                struct SG143Odds odds=SG143CritOdds(hitter,foe,m);
++                if (!odds.denominator || (odds.numerator && SG143DamageRollsMode(hitter,foe,m,pt,ot,power,0,NULL,TRUE,FALSE).high>=hp)) return FALSE;
++            }
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==soak) continue;
+@@ -12199,7 +12220,7 @@
+     u32 power=SGTacticalMovePower(hitter,foe,attack);
+     struct SGTacticalRange before=SGTacticalDamageRange(hitter,foe,attack,pt,ot);
+     struct SGTacticalRange after=SG143DamageRollsMode(hitter,foe,attack,pt,water,power,0,NULL,FALSE,FALSE);
+-    if (!before.low || before.high+directHigh>=hp || after.low<hp) return FALSE;
++    if (!before.low || max(before.high,alternateHigh)+directHigh>=hp || after.low<hp) return FALSE;
+     if (!SGTacticalRecoveryEarly(hitter,helper,attack,soak)) return FALSE;
+     bool32 known=FALSE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+@@ -13292,18 +13313,18 @@
+                     u8 mine=forecast?i:j;
+                     if (support!=MOVE_TICKLE && support!=MOVE_COACHING && support!=MOVE_AROMATIC_MIST
+                         && support!=MOVE_QUASH && support!=MOVE_AFTER_YOU
+-                        && support!=MOVE_DECORATE && support!=MOVE_FAKE_TEARS && support!=MOVE_GASTRO_ACID && support!=MOVE_EMBARGO) continue;
++                        && support!=MOVE_DECORATE && support!=MOVE_FAKE_TEARS && support!=MOVE_GASTRO_ACID && support!=MOVE_EMBARGO && support!=MOVE_SOAK) continue;
+                     if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(hitter,j)
+                         || gLastMoves[h]==support) continue;
+-                    u8 supportTarget=(support==MOVE_TICKLE || support==MOVE_QUASH || support==MOVE_FAKE_TEARS || support==MOVE_GASTRO_ACID || support==MOVE_EMBARGO)?f:hitter;
++                    u8 supportTarget=(support==MOVE_TICKLE || support==MOVE_QUASH || support==MOVE_FAKE_TEARS || support==MOVE_GASTRO_ACID || support==MOVE_EMBARGO || support==MOVE_SOAK)?f:hitter;
+                     if (!forecast && (!prior || prior->move!=support || prior->target!=supportTarget)) continue;
+                     struct SGTacticalPlan finish={attack,f};
+                     if (SG225MistFinish(h,f,support,&finish) || SG226CoachFinish(h,f,support,&finish)
+                         || SG227TickleFinish(h,f,support,&finish) || SG218QuashFinish(h,f,support,&finish)
+                         || SG222AfterYouFinish(h,f,support,&finish) || SG223DecorateFinish(h,f,support,&finish)
+                         || SG224TearsFinish(h,f,support,&finish) || SG217AbilityFinish(h,f,support,&finish)
+-                        || SG216EmbargoFinish(h,f,support,&finish))
++                        || SG216EmbargoFinish(h,f,support,&finish) || SG219SoakFinish(h,f,support,&finish))
+                     { bestSlot=mine;bestTarget=forecast?supportTarget:f;goto sg137_selected; }
+                 }
+     }
