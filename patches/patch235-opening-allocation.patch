@@ -1,0 +1,152 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12562,6 +12562,126 @@
+     return TRUE;
+ }
+ 
++/* Patch235: opening target allocation for an accurate weak-target knockout
++ * and a slower teammate's substantial hit on the remaining threat. This
++ * forecasts no future receipt or support execution; the next turn must be
++ * re-evaluated normally. Both actors independently validate the same pair. */
++static bool32 SG235PlainLegal(enum BattlerId b, enum BattlerId f, enum Move m)
++{
++    if (!SG161DropKOAvailable(b,m) || GetMoveEffect(m)!=EFFECT_HIT
++        || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(b,m)!=TARGET_SELECTED
++        || GetMovePriority(m)!=0 || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)
++        || MoveIgnoresTargetAbility(m) || !SG133StableActiveType(b,m)
++        || !SGTacticalReachable(b,f,m) || SGTacticalAccuracy(b,f,m)!=100
++        || SGTacticalRedirectRisk(b,f,m) || SGTacticalChargeExposure(b,f,m)
++        || SGTacticalAttackCost(b,f,m,gBattleMons[f].hp)) return FALSE;
++    enum BattlerId saved=gPotentialItemEffectBattler;
++    u32 mask=CheckMoveLimitations(b,0,MOVE_LIMITATIONS_ALL);
++    gPotentialItemEffectBattler=saved;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (gBattleMons[b].moves[j]==m && SGTacticalMovePPAvailable(b,j) && !(mask&(1u<<j))) return TRUE;
++    return FALSE;
++}
++static bool32 SG235OpeningSplit(enum BattlerId h, enum BattlerId f, enum Move quick, enum Move chip)
++{
++    enum BattlerId hitter=h^2, weak=f^2;
++    if (gBattleTurnCounter || SGDoubleLiveMask()!=15 || gAbsentBattlerFlags || !SGDoubleScope(h) || !SGDoubleScope(hitter)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || GetConfig(B_BADGE_BOOST)==GEN_3 || CountUsablePartyMons(0) || CountUsablePartyMons(1)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++            || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_PRESSURE) || SGTacticalTrait(b,ABILITY_GORILLA_TACTICS)
++            || SGTacticalTrait(b,ABILITY_DANCER) || SGTacticalTrait(b,ABILITY_OPPORTUNIST)
++            || SGTacticalPendingDamage(b) || SGTacticalResidualCost(b)) return FALSE;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
++    }
++    for (u32 b=1;b<4;b+=2)
++        if (SGTacticalTrait(b,ABILITY_STURDY) || SGTacticalTrait(b,ABILITY_DISGUISE)
++            || SGTacticalTrait(b,ABILITY_ICE_FACE) || SGTacticalTrait(b,ABILITY_AURA_SHIELD)
++            || SGTacticalTrait(b,ABILITY_REBORN) || SGTacticalTrait(b,ABILITY_STONE_FACE)
++            || SGTacticalTrait(b,ABILITY_AEGIS) || SGTacticalTrait(b,ABILITY_INNARDS_OUT)
++            || SGTacticalTrait(b,ABILITY_VICTORY_STAR) || SGTacticalTrait(b,ABILITY_TRUESHOT_AURA)) return FALSE;
++    if (SGTacticalEffectiveSpeed(h)<=SGTacticalEffectiveSpeed(f)
++        || SGTacticalEffectiveSpeed(hitter)>=SGTacticalEffectiveSpeed(f)
++        || !SG235PlainLegal(h,weak,quick) || !SG235PlainLegal(hitter,f,chip)
++        || MoveMakesContact(chip)) return FALSE;
++    enum Type ht[3],pt[3],ft[3],wt[3];
++    GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(hitter,FALSE,pt);GetBattlerTypes(f,FALSE,ft);GetBattlerTypes(weak,FALSE,wt);
++    u32 hp=gBattleMons[f].hp, wp=gBattleMons[weak].hp;
++    if (hp!=SGTacticalFocusHP(f) || wp!=SGTacticalFocusHP(weak) || !hp || !wp) return FALSE;
++    u32 low=SGTacticalPlainRange(hitter,f,chip,pt).low;
++    if (low*2<hp || SGTacticalPlainRange(h,weak,quick,ht).low<wp
++        || SGTacticalPlainRange(hitter,weak,chip,pt).low<wp) return FALSE;
++    bool32 support=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalMovePPAvailable(h,j)) continue;
++        enum Move m=gBattleMons[h].moves[j];
++        if (m==MOVE_QUASH || m==MOVE_AFTER_YOU) {support=TRUE;continue;}
++        if (SG232PersonalBoost(h,m)) continue;
++        if (!SG235PlainLegal(h,f,m) || SG144AlternateMayKO(h,f,m,ht)
++            || SGTacticalPlainRange(h,f,m,ht).low>=low) return FALSE;
++        struct SG143Odds o=SG143CritOdds(h,f,m);
++        if (!o.denominator || (o.numerator && SG143DamageRollsMode(h,f,m,ht,ft,SGTacticalMovePower(h,f,m),0,NULL,TRUE,FALSE).high>=hp)) return FALSE;
++    }
++    if (!support) return FALSE;
++    /* Only ordinary single-hit enemy choices. Include even a priority weak
++     * hit in the risk budget; do not assume it is prevented by the KO. */
++    for (u32 b=1;b<4;b+=2)
++    {
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(b,j)) continue;
++            enum Move m=gBattleMons[b].moves[j];known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)
++                || MoveIgnoresTargetAbility(m) || !SG133StableActiveType(b,m)) return FALSE;
++            if (b==f && (GetMovePriority(m)!=0 || SGTacticalRecoveryEarly(h,b,quick,m)
++                || !SGTacticalRecoveryEarly(hitter,b,chip,m))) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 own=gBattleMons[v].hp, pressure=SGTacticalPressure(v,vt);
++        if (pressure>=own || pressure>=65535) return FALSE;
++        u32 risk=0, ordinary=0;
++        /* Count both possible enemy attacks, even if one might be removed
++         * before acting. Bound ANY critical by a union bound (including
++         * simultaneous criticals), not independent RNG or target odds. */
++        for (u32 b=1;b<4;b+=2)
++        {
++            enum Type bt[3];GetBattlerTypes(b,FALSE,bt);
++            struct SGTacticalThreat t=SGTacticalReadThreat(b,v);
++            u32 high=max(t.physical,t.special), worst=0;
++            if (!t.known) return FALSE;
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(b,j)) continue;
++                enum Move m=gBattleMons[b].moves[j];struct SG143Odds o=SG143CritOdds(b,v,m);
++                if (!o.denominator || o.denominator>256 || o.numerator>o.denominator) return FALSE;
++                struct SGTacticalRange r=SG143DamageRollsMode(b,v,m,bt,vt,SGTacticalMovePower(b,v,m),0,NULL,FALSE,FALSE);
++                high=max(high,r.high);
++                worst=max(worst,(10000*o.numerator+o.denominator-1)/o.denominator);
++            }
++            risk+=worst;ordinary+=high;
++        }
++        if (ordinary>=own || risk>1000) return FALSE;
++    }
++    return TRUE;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -13104,6 +13224,22 @@
+                             }
+         }
+     }
++    /* Opening split is a forecast only; the second actor uses the exact
++     * actual first receipt. No future move or action order is committed. */
++    if (!screenFound && (forecast || prior) && !gBattleTurnCounter && SGDoubleLiveMask()==15)
++        for (u32 h=0;h<4;h+=2)
++            for (u32 f=1;f<4;f+=2)
++                for (u32 i=0;i<MAX_MON_MOVES;i++)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        enum Move quick=gBattleMons[h].moves[i],chip=gBattleMons[h^2].moves[j];
++                        u8 mine=battler==h?i:j, dest=battler==h?(f^2):f;
++                        if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move!=(battler==h?chip:quick)
++                                || prior->target!=(battler==h?f:(f^2))))) continue;
++                        if (SG235OpeningSplit(h,f,quick,chip))
++                        { bestSlot=mine;bestTarget=dest;goto sg137_selected; }
++                    }
+     /* Patch231: first support selection may forecast an exact legal finishing
+      * slot in a multi-move partner. The second actor independently validates
+      * the real support receipt against its own native request and PP mask.
