@@ -1,0 +1,12 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12763,6 +12763,9 @@
+     case ABILITY_MARVEL_SCALE: case ABILITY_UNSTOPPABLE: case ABILITY_WATER_VEIL:
+     case ABILITY_SLUSH_RUSH: case ABILITY_STRONG_JAW:
+     case ABILITY_SHELL_ARMOR: case ABILITY_BATTLE_ARMOR: return TRUE;
++    /* Snow Cloak modifies accuracy only in icy weather. The protected
++     * finisher excludes weather and all enemy weather-setting effects. */
++    case ABILITY_SNOW_CLOAK: return !gBattleWeather;
+     case ABILITY_THICK_FAT: case ABILITY_ICE_SCALES: return IsOnPlayerSide(b);
+     default: return FALSE;
+     }
