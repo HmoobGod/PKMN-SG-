@@ -1,0 +1,65 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11450,12 +11450,32 @@
+  * partner knockout or finish the foe. The caller still requires survival of
+  * BOTH allies, full-HP finisher coverage and native legal support. Do not
+  * dismiss copied/redirected boosts or unrelated status alternatives. */
+-static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move)
++/* Only the offensive sole-foe finishers may ignore the conservative type
++ * veto for a Normal self-stat move converted solely by Aerilate. The native
++ * stat script targets the user; no damage is forecast for this alternative.
++ * Retain the old guard for every damaging move and all earlier callers. */
++static bool32 SG237AerialPersonalType(enum BattlerId helper, enum Move move)
++{
++    if (GetMoveType(move)!=TYPE_NORMAL || gBattleMons[helper].volatiles.electrified
++        || (gFieldStatuses&STATUS_FIELD_ION_DELUGE) || SGTacticalTrait(helper,ABILITY_NORMALIZE)
++        || SGTacticalTrait(helper,ABILITY_PROTEAN) || SGTacticalTrait(helper,ABILITY_LIBERO)
++        || !SGTacticalTrait(helper,ABILITY_AERILATE)) return FALSE;
++    enum Type a=GetAteAbilityType(gBattleMons[helper].ability);
++    enum Type b=GetAteAbilityType(gBattleMons[helper].volatiles.overwrittenAbility);
++    if ((a!=TYPE_NONE && a!=TYPE_FLYING) || (b!=TYPE_NONE && b!=TYPE_FLYING)) return FALSE;
++    for (u32 i=0;i<ARRAY_COUNT(gBattleMons[helper].innates);i++)
++    {
++        enum Type t=GetAteAbilityType(gBattleMons[helper].innates[i]);
++        if (t!=TYPE_NONE && t!=TYPE_FLYING) return FALSE;
++    }
++    return TRUE;
++}
++static bool32 SG237PersonalBoostMode(enum BattlerId helper, enum Move move, bool32 aerial)
+ {
+     if (!IsBattleMoveStatus(move) || GetMoveTarget(move)!=TARGET_USER
+         || GetBattlerMoveTargetType(helper,move)!=TARGET_USER
+         || GetMovePriority(move)!=0 || GetMoveAdditionalEffectCount(move)
+-        || !SG133StableActiveType(helper,move)) return FALSE;
++        || (!SG133StableActiveType(helper,move) && !(aerial && SG237AerialPersonalType(helper,move)))) return FALSE;
+     for (u32 b=0;b<4;b++)
+         if (b!=helper && IsBattlerAlive(b)
+             && (SGTacticalTrait(b,ABILITY_DANCER) || SGTacticalTrait(b,ABILITY_OPPORTUNIST))) return FALSE;
+@@ -11470,6 +11490,11 @@
+     }
+ }
+ 
++static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move)
++{
++    return SG237PersonalBoostMode(helper,move,FALSE);
++}
++
+ /* Patch225: ally special-defense survival forecast; native Aromatic Mist executes. */
+ static bool32 SG225MistFinish(enum BattlerId helper, enum BattlerId foe, enum Move delay,
+                                   const struct SGTacticalPlan *plan)
+@@ -11916,6 +11941,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG237PersonalBoostMode(helper,m,TRUE)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
+@@ -12024,6 +12050,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==delay) continue;
++        if (SG237PersonalBoostMode(helper,m,TRUE)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || !SG161DropKOAvailable(helper,m)
