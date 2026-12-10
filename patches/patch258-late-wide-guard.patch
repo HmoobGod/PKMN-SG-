@@ -1,0 +1,92 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13006,6 +13006,18 @@
+      * finisher when every immediate ordinary attack has low KO probability.
+      * Reuse the self-heal branch's conservative direct-crit bound. */
+     bool32 fastRedirect=redirect && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f);
++    /* Patch258: a fast Wide Guard user can preserve both living allies
++     * against the last foe's ordinary opposing-side spread attack. Unlike
++     * Follow Me, only spread moves are covered; require every option to
++     * be covered, no bypass, and the reliable late finisher's exact receipt. */
++    bool32 wide=heal==MOVE_WIDE_GUARD;
++    bool32 wideValid=wide && GetMoveEffect(heal)==EFFECT_PROTECT
++        && GetMoveProtectMethod(heal)==PROTECT_WIDE_GUARD && GetConfig(B_WIDE_GUARD)>=GEN_6
++        && GetMoveTarget(heal)==TARGET_USER && GetMovePriority(heal)>0
++        && !GetMoveAdditionalEffectCount(heal) && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f)
++        && !gBattleMons[h].volatiles.consecutiveMoveUses
++        && gLastMoves[h]!=MOVE_WIDE_GUARD && gLastResultingMoves[h]!=MOVE_WIDE_GUARD
++        && gProtectStructs[h].protected==PROTECT_NONE && gProtectStructs[a].protected==PROTECT_NONE;
+     bool32 endure=heal==MOVE_ENDURE;
+     bool32 guard=heal==MOVE_PROTECT || endure;
+     bool32 guardValid=guard && GetMoveEffect(heal)==(endure?EFFECT_ENDURE:EFFECT_PROTECT)
+@@ -13020,9 +13032,9 @@
+         || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
+-        || (!guardValid && !redirectValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
++        || (!guardValid && !redirectValid && !wideValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
+         || GetBattlerMoveTargetType(h,heal)!=TARGET_USER
+-        || (!guard && !redirect && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
++        || (!guard && !redirect && !wide && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
+         || !SGTacticalAllyHealSafe(h,a)
+         || !SG253Attack(a,f,attack) || !SG247FinishEffect(attack)
+         || SGTacticalRecoveryEarly(h,a,heal,attack)) return 0;
+@@ -13093,6 +13105,8 @@
+     }
+     if ((guard || redirect) && ((!fastRedirect && SGTacticalEffectiveSpeed(f)<=SGTacticalEffectiveSpeed(h))
+         || SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY))) return 0;
++    if (wide && (SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY)
++        || SGTacticalTrait(f,ABILITY_NULL_SPACE))) return 0;
+     if (redirect && (gBattleMons[w].hp || SGTacticalTrait(f,ABILITY_PROPELLER_TAIL)
+         || SGTacticalTrait(f,ABILITY_STALWART))) return 0;
+     bool32 known=FALSE,rescue=FALSE;
+@@ -13101,11 +13115,12 @@
+     {
+         if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
+         enum Move m=gBattleMons[f].moves[j];known=TRUE;
+-        if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+-            || GetBattlerMoveTargetType(f,m)!=TARGET_SELECTED || GetMoveStrikeCount(m)>1
++        if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=(wide?TARGET_BOTH:TARGET_SELECTED)
++            || GetBattlerMoveTargetType(f,m)!=(wide?TARGET_BOTH:TARGET_SELECTED) || GetMoveStrikeCount(m)>1
+             || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m)
+             || !SG133StableActiveType(f,m) || SGTacticalRecoveryEarly(h,f,heal,m)
+             || !SGTacticalRecoveryEarly(a,f,attack,m)
++            || (wide && (GetMovePriority(m)!=0 || MoveMakesContact(m) || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)))
+             || ((guard || redirect) && (GetMovePriority(m)!=0 || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)
+                 || (!fastRedirect && !SGTacticalRecoveryEarly(h,f,MOVE_TACKLE,m))))) return 0;
+         for (u32 v=0;v<4;v+=2)
+@@ -13117,16 +13132,31 @@
+             if (!own || !t.known || full>=65535 || !power || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return 0;
+             u32 high=SG143DamageRollsMode(f,v,m,ft,vt,power,0,NULL,FALSE,FALSE).high;
+             u32 bound=max(full,max(high,max(t.physical,t.special)));
+-            u32 after=v==h && !guard && !redirect?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
++            u32 after=v==h && !guard && !redirect && !wide?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
+             /* Endure can leave the helper at one HP. No damage reduction
+              * is credited to the partner. The clean-state checks above
+              * exclude residual damage and the sole foe's multi-hit moves. */
+-            u32 received=redirect && v==a?0:guard && v==h?(endure?min(bound,own-1):0):bound;
++            u32 received=wide?0:redirect && v==a?0:guard && v==h?(endure?min(bound,own-1):0):bound;
+             if (received>=after || (10000*o.numerator+o.denominator-1)/o.denominator>1000) return 0;
+             margin=min(margin,after-received);
+             /* Union bound: failure to KO plus the foe's lethal hit does not
+              * require independence. This is conditional on attacking h. */
+-            if (v==(redirect?a:h) && SG144RiskUnits(SG143ScreenKOWeight(f,v,m,own,FALSE,o,SG143Accuracy(f,v,m)),o)>=7500) rescue=TRUE;
++            if (wide)
++            {
++                /* For the motivation, do not overstate lethal spread risk
++                 * using an upper damage estimate. The scoped ordinary model
++                 * includes native spread scaling, but not Ice Scales/Thick Fat.
++                 * Discount these recipient traits before comparing the low roll;
++                 * soundproof immunity and type absorption never motivate a guard. */
++                u32 low=SG143DamageRollsMode(f,v,m,ft,vt,power,0,NULL,FALSE,FALSE).low;
++                if (SGTacticalTrait(v,ABILITY_ICE_SCALES) && !IsBattleMovePhysical(m)) low/=2;
++                if (SGTacticalTrait(v,ABILITY_THICK_FAT) && (GetMoveType(m)==TYPE_FIRE || GetMoveType(m)==TYPE_ICE)) low/=2;
++                if (IsSoundMove(m) && SGTacticalTrait(v,ABILITY_SOUNDPROOF)) low=0;
++                if (GetMoveType(m)==TYPE_ELECTRIC && SGTacticalTrait(v,ABILITY_LIGHTNING_ROD)) low=0;
++                if (GetMoveType(m)==TYPE_FIRE && SGTacticalTrait(v,ABILITY_SMOULDERING)) low=0;
++                if (low>=own && SG143Accuracy(f,v,m)>=75) rescue=TRUE;
++            }
++            else if (v==(redirect?a:h) && SG144RiskUnits(SG143ScreenKOWeight(f,v,m,own,FALSE,o,SG143Accuracy(f,v,m)),o)>=7500) rescue=TRUE;
+         }
+     }
+     return known && rescue?margin:0;
