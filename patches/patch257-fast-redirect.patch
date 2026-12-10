@@ -1,0 +1,40 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13002,6 +13002,10 @@
+     bool32 redirectValid=redirect && GetMoveEffect(heal)==EFFECT_FOLLOW_ME
+         && GetMoveTarget(heal)==TARGET_USER && GetMovePriority(heal)>0
+         && !GetMoveAdditionalEffectCount(heal) && !IsPowderMove(heal);
++    /* Patch257: a strictly faster redirector may also protect the late
++     * finisher when every immediate ordinary attack has low KO probability.
++     * Reuse the self-heal branch's conservative direct-crit bound. */
++    bool32 fastRedirect=redirect && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f);
+     bool32 endure=heal==MOVE_ENDURE;
+     bool32 guard=heal==MOVE_PROTECT || endure;
+     bool32 guardValid=guard && GetMoveEffect(heal)==(endure?EFFECT_ENDURE:EFFECT_PROTECT)
+@@ -13051,7 +13055,7 @@
+         if (!SGTacticalMovePPAvailable(h,j)) continue;
+         enum Move m=gBattleMons[h].moves[j];
+         if (m==heal || SG253SelfHeal(m)) continue;
+-        if (guard || redirect)
++        if (guard || (redirect && !fastRedirect))
+         {
+             /* In the priority plan, ordinary alternatives are strictly
+              * later than every enemy option. Recognize only exact support
+@@ -13087,7 +13091,7 @@
+         enum Move m=gBattleMons[a].moves[j];
+         if (m!=attack && (!SG253Attack(a,f,m) || GetMoveAdditionalEffectCount(m) || SGTacticalBeforeThreats(a,f,m))) return 0;
+     }
+-    if ((guard || redirect) && (SGTacticalEffectiveSpeed(f)<=SGTacticalEffectiveSpeed(h)
++    if ((guard || redirect) && ((!fastRedirect && SGTacticalEffectiveSpeed(f)<=SGTacticalEffectiveSpeed(h))
+         || SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY))) return 0;
+     if (redirect && (gBattleMons[w].hp || SGTacticalTrait(f,ABILITY_PROPELLER_TAIL)
+         || SGTacticalTrait(f,ABILITY_STALWART))) return 0;
+@@ -13103,7 +13107,7 @@
+             || !SG133StableActiveType(f,m) || SGTacticalRecoveryEarly(h,f,heal,m)
+             || !SGTacticalRecoveryEarly(a,f,attack,m)
+             || ((guard || redirect) && (GetMovePriority(m)!=0 || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)
+-                || !SGTacticalRecoveryEarly(h,f,MOVE_TACKLE,m)))) return 0;
++                || (!fastRedirect && !SGTacticalRecoveryEarly(h,f,MOVE_TACKLE,m))))) return 0;
+         for (u32 v=0;v<4;v+=2)
+         {
+             enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
