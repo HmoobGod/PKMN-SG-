@@ -1,0 +1,38 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12992,12 +12992,18 @@
+     /* Patch254: a slow endangered helper can defend with ordinary priority
+      * Protect while a surviving partner finishes the last foe. No healing
+      * or damage credit, and no consecutive Protect attempt. */
+-    bool32 guard=heal==MOVE_PROTECT;
+-    bool32 guardValid=guard && GetMoveEffect(heal)==EFFECT_PROTECT
+-        && GetMoveProtectMethod(heal)==PROTECT_NORMAL && GetMoveTarget(heal)==TARGET_USER
++    /* Endure shares the native consecutive guard counter but takes damage
++     * down to one HP, not zero damage. Only a single ordinary incoming
++     * attack and a certain modeled late KO in a clean 2v1 are admitted. */
++    bool32 endure=heal==MOVE_ENDURE;
++    bool32 guard=heal==MOVE_PROTECT || endure;
++    bool32 guardValid=guard && GetMoveEffect(heal)==(endure?EFFECT_ENDURE:EFFECT_PROTECT)
++        && GetMoveProtectMethod(heal)==(endure?PROTECT_NONE:PROTECT_NORMAL) && GetMoveTarget(heal)==TARGET_USER
+         && GetMovePriority(heal)>0 && !GetMoveAdditionalEffectCount(heal)
+         && !gBattleMons[h].volatiles.consecutiveMoveUses
+-        && gLastMoves[h]!=MOVE_PROTECT && gLastResultingMoves[h]!=MOVE_PROTECT;
++        && gLastMoves[h]!=MOVE_PROTECT && gLastResultingMoves[h]!=MOVE_PROTECT
++        && (!endure || (gLastMoves[h]!=MOVE_ENDURE && gLastResultingMoves[h]!=MOVE_ENDURE
++            && !gBattleMons[h].volatiles.endured));
+     if (!gBattleTurnCounter || !IsBattlerAlive(h) || !IsBattlerAlive(a) || !IsBattlerAlive(f)
+         || IsBattlerAlive(w) || gBattlersCount!=4 || gAbsentBattlerFlags!=(1u<<w)
+         || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
+@@ -13099,8 +13105,10 @@
+             u32 high=SG143DamageRollsMode(f,v,m,ft,vt,power,0,NULL,FALSE,FALSE).high;
+             u32 bound=max(full,max(high,max(t.physical,t.special)));
+             u32 after=v==h && !guard?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
+-            /* Only the Protect user is blocked, never the other ally. */
+-            u32 received=guard && v==h?0:bound;
++            /* Endure can leave the helper at one HP. No damage reduction
++             * is credited to the partner. The clean-state checks above
++             * exclude residual damage and the sole foe's multi-hit moves. */
++            u32 received=guard && v==h?(endure?min(bound,own-1):0):bound;
+             if (received>=after || (10000*o.numerator+o.denominator-1)/o.denominator>1000) return 0;
+             margin=min(margin,after-received);
+             /* Union bound: failure to KO plus the foe's lethal hit does not
