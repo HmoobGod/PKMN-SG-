@@ -1,0 +1,90 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12801,16 +12801,22 @@
+ static bool32 SG247ProtectedFinisher(enum BattlerId h, enum BattlerId f, enum Move screen, enum Move attack)
+ {
+     enum BattlerId a=h^2,w=f^2;
+-    bool32 physical=screen==MOVE_REFLECT;
+-    if ((!physical && screen!=MOVE_LIGHT_SCREEN) || gBattleTurnCounter || SGDoubleLiveMask()!=15
++    bool32 physical=screen==MOVE_REFLECT, healing=screen==MOVE_HEAL_PULSE;
++    /* Patch249: evaluate the actual ally-targeted Heal Pulse as a capped
++     * pre-hit HP gain, not a reduction in enemy damage or a live HP write. */
++    if ((!physical && screen!=MOVE_LIGHT_SCREEN && !healing) || gBattleTurnCounter || SGDoubleLiveMask()!=15
+         || gBattlersCount!=4 || gAbsentBattlerFlags || !SGDoubleScope(h) || !SGDoubleScope(a)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || CountUsablePartyMons(0) || CountUsablePartyMons(1) || B_AFFECTION_MECHANICS
+         || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
+-        || GetMoveEffect(screen)!=(physical?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN)
+-        || GetBattlerMoveTargetType(h,screen)!=TARGET_USER || !SG247Legal(h,screen)
++        || GetMoveEffect(screen)!=(healing?EFFECT_HEAL_PULSE:(physical?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN))
++        || GetBattlerMoveTargetType(h,screen)!=(healing?TARGET_SELECTED:TARGET_USER) || !SG247Legal(h,screen)
+         || !SG161DropKOAvailable(h,screen) || !SG247Attack(a,f,attack) || !SG247FinishEffect(attack)
+         || SGTacticalSupportReady(a,attack)) return FALSE;
++    if (healing && (GetMoveTarget(screen)!=TARGET_SELECTED || GetMovePriority(screen)!=0
++        || gBattleMons[h].volatiles.healBlock || gBattleMons[a].volatiles.healBlock
++        || gBattleMons[a].hp>=gBattleMons[a].maxHP || !SGTacticalAllyHealSafe(h,a)
++        || !SGTacticalReachable(h,a,screen) || SGTacticalRedirectRisk(h,a,screen))) return FALSE;
+     for (u32 b=0;b<4;b++)
+     {
+         if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
+@@ -12841,7 +12847,7 @@
+          * not an attack. It cannot cover the early main lethal hit certified
+          * by the rescue predicate below. Retain all full-pressure, order,
+          * risk and actual partner receipt checks for the selected screen. */
+-        if (m==(physical?MOVE_LIGHT_SCREEN:MOVE_REFLECT))
++        if (!healing && m==(physical?MOVE_LIGHT_SCREEN:MOVE_REFLECT))
+         {
+             if (GetMoveEffect(m)!=(physical?EFFECT_LIGHT_SCREEN:EFFECT_REFLECT)
+                 || GetBattlerMoveTargetType(h,m)!=TARGET_USER || !SG247Legal(h,m)
+@@ -12873,7 +12879,7 @@
+                 || GetBattlerMoveTargetType(b,m)!=TARGET_SELECTED || GetMoveStrikeCount(m)>1
+                 || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m)
+                 || !SG133StableActiveType(b,m) || SGTacticalRecoveryEarly(h,b,screen,m)) return FALSE;
+-            if (b==f && SGTacticalRecoveryEarly(a,b,attack,m) && physical==IsBattleMovePhysical(m)) late=TRUE;
++            if (b==f && SGTacticalRecoveryEarly(a,b,attack,m) && (healing || physical==IsBattleMovePhysical(m))) late=TRUE;
+         }
+         if (!known) return FALSE;
+     }
+@@ -12898,19 +12904,21 @@
+                 enum Move m=gBattleMons[b].moves[j];u32 power=SGTacticalMovePower(b,v,m);
+                 struct SG143Odds o=SG143CritOdds(b,v,m);
+                 if (!power || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return FALSE;
+-                bool32 covered=physical==IsBattleMovePhysical(m);
++                bool32 covered=!healing && physical==IsBattleMovePhysical(m);
+                 u32 hi=SG143DamageRollsMode(b,v,m,bt,vt,power,0,NULL,FALSE,FALSE).high;
+                 u32 bound=max(hi,IsBattleMovePhysical(m)?t.physical:t.special);
+                 u32 scaled=covered?uq4_12_multiply_by_int_half_down(UQ_4_12(0.667),bound)+1:bound;
+                 u32 protected=SG143DamageRollsMode(b,v,m,bt,vt,power,0,NULL,FALSE,covered).high;
+                 raw=max(raw,bound);post=max(post,max(scaled,protected));
+                 worst=max(worst,(10000*o.numerator+o.denominator-1)/o.denominator);
+-                if (v==a && b==f && covered && SGTacticalRecoveryEarly(a,b,attack,m)
++                if (v==a && b==f && (healing || covered) && SGTacticalRecoveryEarly(a,b,attack,m)
+                     && SG144RiskUnits(SG143ScreenKOWeight(b,v,m,own,FALSE,o,SG143Accuracy(b,v,m)),o)>=5000) rescue=TRUE;
+             }
+             rawSum+=raw;postSum+=post;risk+=worst;
+         }
+-        if (full>rawSum || postSum>=own || risk>1000) return FALSE;
++        u32 after=own;
++        if (healing && v==a) after=min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2);
++        if (full>rawSum || postSum>=after || risk>1000) return FALSE;
+     }
+     return rescue;
+ }
+@@ -13465,13 +13473,13 @@
+                     for (u32 j=0;j<MAX_MON_MOVES;j++)
+                     {
+                         enum Move screen=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
+-                        u8 mine=battler==h?i:j;
+-                        if ((screen!=MOVE_REFLECT && screen!=MOVE_LIGHT_SCREEN)
++                        u8 mine=battler==h?i:j, supportTarget=screen==MOVE_HEAL_PULSE?(h^2):h;
++                        if ((screen!=MOVE_REFLECT && screen!=MOVE_LIGHT_SCREEN && screen!=MOVE_HEAL_PULSE)
+                             || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:screen)
+-                                || prior->target!=(battler==h?f:h)))) continue;
++                                || prior->target!=(battler==h?f:supportTarget)))) continue;
+                         if (SG247ProtectedFinisher(h,f,screen,attack))
+-                        {bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected;}
++                        {bestSlot=mine;bestTarget=battler==h?supportTarget:f;goto sg137_selected;}
+                     }
+     /* Opening split is a forecast only; the second actor uses the exact
+      * actual first receipt. No future move or action order is committed. */
