@@ -1,0 +1,85 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12801,7 +12801,22 @@
+         && !e->onlyIfTargetRaisedStats
+         && (e->moveEffect==MOVE_EFFECT_FREEZE || e->moveEffect==MOVE_EFFECT_FROSTBITE);
+ }
+-static bool32 SG247ProtectedFinisher(enum BattlerId h, enum BattlerId f, enum Move screen, enum Move attack)
++/* Patch252: exact native alternatives in a mixed defensive moveset.
++ * This is legality only: each selected plan still proves survival independently. */
++static bool32 SG252ProtectionAlternative(enum BattlerId h, enum Move m)
++{
++    enum BattlerId a=h^2;
++    bool32 pulse=m==MOVE_HEAL_PULSE, dew=m==MOVE_LIFE_DEW;
++    if (m!=MOVE_REFLECT && m!=MOVE_LIGHT_SCREEN && !pulse && !dew) return FALSE;
++    if (!SG247Legal(h,m) || !SG161DropKOAvailable(h,m) || GetMovePriority(m)!=0
++        || GetMoveTarget(m)!=(pulse?TARGET_SELECTED:TARGET_USER)
++        || GetBattlerMoveTargetType(h,m)!=(pulse?TARGET_SELECTED:TARGET_USER)
++        || GetMoveEffect(m)!=(pulse?EFFECT_HEAL_PULSE:dew?EFFECT_LIFE_DEW:m==MOVE_REFLECT?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN)) return FALSE;
++    if ((pulse || dew) && (gBattleMons[h].volatiles.healBlock || gBattleMons[a].volatiles.healBlock
++        || !SGTacticalAllyHealSafe(h,a))) return FALSE;
++    return !pulse || (SGTacticalReachable(h,a,m) && !SGTacticalRedirectRisk(h,a,m));
++}
++static bool32 SG247ProtectedFinisher(enum BattlerId h, enum BattlerId f, enum Move screen, enum Move attack, u32 *margin)
+ {
+     enum BattlerId a=h^2,w=f^2;
+     bool32 physical=screen==MOVE_REFLECT, dew=screen==MOVE_LIFE_DEW;
+@@ -12858,6 +12873,12 @@
+                 || !SG161DropKOAvailable(h,m)) return FALSE;
+             continue;
+         }
++        if ((healing || m==MOVE_HEAL_PULSE || m==MOVE_LIFE_DEW)
++            && (m==MOVE_REFLECT || m==MOVE_LIGHT_SCREEN || m==MOVE_HEAL_PULSE || m==MOVE_LIFE_DEW))
++        {
++            if (!SG252ProtectionAlternative(h,m)) return FALSE;
++            continue;
++        }
+         if (!SG247Attack(h,w,m) || GetMoveAdditionalEffectCount(m) || SG144AlternateMayKO(h,f,m,ht)) return FALSE;
+         struct SG143Odds o=SG143CritOdds(h,f,m);
+         if (!o.denominator || (o.numerator && SG143DamageRollsMode(h,f,m,ht,ft,SGTacticalMovePower(h,f,m),0,NULL,TRUE,FALSE).high>=hp)) return FALSE;
+@@ -12889,6 +12910,7 @@
+     }
+     if (!late || SGTacticalRecoveryEarly(h,a,screen,attack)) return FALSE;
+     bool32 rescue=FALSE;
++    u32 remaining=65535;
+     /* Keep both enemy attacks even if the late finisher removes one.
+      * Use a union bound for any critical, not independent probabilities. */
+     for (u32 v=0;v<4;v+=2)
+@@ -12925,7 +12947,9 @@
+         if (dew || (healing && v==a))
+             after=min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/(dew?4:2));
+         if (full>rawSum || postSum>=after || risk>1000) return FALSE;
++        remaining=min(remaining,after-postSum);
+     }
++    if (rescue) *margin=remaining;
+     return rescue;
+ }
+ 
+@@ -13471,8 +13495,11 @@
+                             }
+         }
+     }
+-    /* Conditional protection: independently match the actual prior receipt. */
++    /* Conditional protection: independently match the actual prior receipt.
++     * Compare full-pressure survival margins, not move-slot ordering. */
+     if (!screenFound && (forecast || prior) && !gBattleTurnCounter && SGDoubleLiveMask()==15)
++    {
++        u32 bestProtection=0;
+         for (u32 h=0;h<4;h+=2)
+             for (u32 f=1;f<4;f+=2)
+                 for (u32 i=0;i<MAX_MON_MOVES;i++)
+@@ -13484,9 +13511,12 @@
+                             || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                             || (prior && (prior->move!=(battler==h?attack:screen)
+                                 || prior->target!=(battler==h?f:supportTarget)))) continue;
+-                        if (SG247ProtectedFinisher(h,f,screen,attack))
+-                        {bestSlot=mine;bestTarget=battler==h?supportTarget:f;goto sg137_selected;}
++                        u32 margin=0;
++                        if (SG247ProtectedFinisher(h,f,screen,attack,&margin) && margin>bestProtection)
++                        {bestProtection=margin;bestSlot=mine;bestTarget=battler==h?supportTarget:f;}
+                     }
++        if (bestProtection) goto sg137_selected;
++    }
+     /* Opening split is a forecast only; the second actor uses the exact
+      * actual first receipt. No future move or action order is committed. */
+     if (!screenFound && (forecast || prior) && !gBattleTurnCounter && SGDoubleLiveMask()==15)
