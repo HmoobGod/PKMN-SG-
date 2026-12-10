@@ -1,0 +1,19 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11029,6 +11029,8 @@
+     return rescue;
+ }
+ 
++static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move);
++
+ /* Patch216: suppress the surviving foe's active offensive Choice item
+  * before a slower ally's finishing action. Conditional forecast only. */
+ static bool32 SG216EmbargoFinish(enum BattlerId helper, enum BattlerId foe, enum Move move,
+@@ -11090,6 +11092,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==move) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || MoveIgnoresTargetAbility(m)
+             || !SG161DropKOAvailable(helper,m) || SG144AlternateMayKO(helper,foe,m,ht)) return FALSE;
