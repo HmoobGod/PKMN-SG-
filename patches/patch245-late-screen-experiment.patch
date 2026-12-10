@@ -1,0 +1,148 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12738,6 +12738,124 @@
+     return TRUE;
+ }
+ 
++/* Patch245 experiment: a screen can precede the threatening hit even if
++ * the allied finisher cannot. Charge the complete two-foe opening pressure;
++ * the next turn is re-evaluated from native state, never a promised action. */
++static bool32 SG245LateScreenKO(enum BattlerId h, enum BattlerId f, enum Move screen, enum Move attack)
++{
++    enum BattlerId hitter=h^2, other=f^2;
++    bool32 physical=screen==MOVE_REFLECT;
++    if ((!physical && screen!=MOVE_LIGHT_SCREEN) || gBattleTurnCounter || SGDoubleLiveMask()!=15
++        || gBattlersCount!=4 || gAbsentBattlerFlags || !SGDoubleScope(h) || !SGDoubleScope(hitter)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || CountUsablePartyMons(0) || CountUsablePartyMons(1) || B_AFFECTION_MECHANICS
++        || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
++        || GetMoveEffect(screen)!=(physical?EFFECT_REFLECT:EFFECT_LIGHT_SCREEN)
++        || GetBattlerMoveTargetType(h,screen)!=TARGET_USER || !SG161DropKOAvailable(h,screen)
++        || !SG161DropKOAvailable(hitter,attack) || GetMoveEffect(attack)!=EFFECT_HIT
++        || GetMoveTarget(attack)!=TARGET_SELECTED || GetMoveStrikeCount(attack)>1
++        || GetMovePriority(attack)!=0 || MoveMakesContact(attack) || MoveIgnoresTargetAbility(attack)
++        || !SG133StableActiveType(hitter,attack) || SGTacticalBeforeThreats(hitter,f,attack)
++        || SG143Accuracy(hitter,f,attack)!=100) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || gBattleMons[b].status1
++            || gBattleMons[b].volatiles.confusionTurns || gBattleMons[b].volatiles.gastroAcid
++            || gBattleMons[b].volatiles.overwrittenAbility || gBattleMons[b].volatiles.substitute
++            || gBattleMons[b].volatiles.transformed || gBattleMons[b].volatiles.imprison
++            || gBattleMons[b].volatiles.multipleTurns || gBattleMons[b].volatiles.rechargeTimer
++            || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE || gBattleMons[b].volatiles.disabledMove
++            || gBattleMons[b].volatiles.encoreTimer || gBattleMons[b].volatiles.tauntTimer
++            || gBattleMons[b].volatiles.torment || gBattleMons[b].volatiles.throatChopTimer
++            || SGTacticalPendingDamage(b) || SGTacticalResidualCost(b)
++            || SGTacticalTrait(b,ABILITY_OMEGA) || SGTacticalTrait(b,ABILITY_NEUTRALIZING_GAS)
++            || SGTacticalTrait(b,ABILITY_MOLD_BREAKER) || SGTacticalTrait(b,ABILITY_TERAVOLT)
++            || SGTacticalTrait(b,ABILITY_TURBOBLAZE) || SGTacticalTrait(b,ABILITY_PRESSURE)
++            || SGTacticalTrait(b,ABILITY_GORILLA_TACTICS) || SGTacticalTrait(b,ABILITY_DANCER)
++            || SGTacticalTrait(b,ABILITY_OPPORTUNIST) || SGTacticalTrait(b,ABILITY_AURA_SHIELD)
++            || SGTacticalTrait(b,ABILITY_STONE_FACE) || SGTacticalTrait(b,ABILITY_REBORN)
++            || SGTacticalTrait(b,ABILITY_STYGIAN) || SGTacticalTrait(b,ABILITY_NINE_LIVES)
++            || SGTacticalTrait(b,ABILITY_AEGIS) || SGTacticalTrait(b,ABILITY_DISGUISE)
++            || SGTacticalTrait(b,ABILITY_ICE_FACE) || SGTacticalTrait(b,ABILITY_STURDY)
++            || SGTacticalTrait(b,ABILITY_INNARDS_OUT)) return FALSE;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
++    }
++    struct SGTacticalPlan p={attack,f};
++    u32 hp=gBattleMons[f].hp, wp=gBattleMons[other].hp;
++    if (!hp || !wp || hp!=SGTacticalFocusHP(f) || wp!=SGTacticalFocusHP(other)
++        || SGTacticalPartnerHit(h,f,&p)<hp || SGTacticalAttackCost(hitter,f,attack,hp)
++        || SGTacticalRedirectRisk(hitter,f,attack)) return FALSE;
++    enum Type ht[3];GetBattlerTypes(h,FALSE,ht);
++    bool32 cleanup=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[h].moves[j];
++        if (!SGTacticalMovePPAvailable(h,j) || m==screen) continue;
++        if (!SG235PlainLegal(h,other,m) || SG144AlternateMayKO(h,f,m,ht)) return FALSE;
++        if (SGTacticalPlainRange(h,other,m,ht).low>=wp && SGTacticalBeforeThreats(h,other,m)) cleanup=TRUE;
++    }
++    if (!cleanup) return FALSE;
++    /* Do not override a faster, reliable alternative direct finisher. */
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[hitter].moves[j];
++        if (!SGTacticalMovePPAvailable(hitter,j) || m==attack) continue;
++        if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(hitter,m)) return FALSE;
++        struct SGTacticalPlan alt={m,f};
++        if (SGTacticalTimelyCoverage(hitter,f,m,SGTacticalPartnerHit(h,f,&alt),FALSE)) return FALSE;
++    }
++    for (u32 b=1;b<4;b+=2)
++    {
++        if (SGTacticalScreenBreaker(b) || SGTacticalTrait(b,ABILITY_INFILTRATOR)
++            || SGTacticalTrait(b,ABILITY_VOIDTOUCH) || SGTacticalTrait(b,ABILITY_TIDAL_DEITY)
++            || SGTacticalTrait(b,ABILITY_VICTORY_STAR) || SGTacticalTrait(b,ABILITY_TRUESHOT_AURA)) return FALSE;
++        bool32 known=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (!SGTacticalEnemyMoveAvailable(b,j)) continue;
++            enum Move m=gBattleMons[b].moves[j];known=TRUE;
++            if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++                || GetBattlerMoveTargetType(b,m)!=TARGET_SELECTED || GetMoveStrikeCount(m)>1
++                || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m)
++                || !SG133StableActiveType(b,m) || SGTacticalRecoveryEarly(h,b,screen,m)) return FALSE;
++        }
++        if (!known) return FALSE;
++    }
++    bool32 rescue=FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 own=gBattleMons[v].hp,full=SGTacticalPressure(v,vt),reduced=0,risk=0,unreduced=0;
++        if (full>=65535) return FALSE;
++        for (u32 b=1;b<4;b+=2)
++        {
++            enum Type bt[3];GetBattlerTypes(b,FALSE,bt);
++            struct SGTacticalThreat t=SGTacticalReadThreat(b,v);
++            if (!t.known) return FALSE;
++            u32 raw=max(t.physical,t.special),post=0,worst=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                if (!SGTacticalEnemyMoveAvailable(b,j)) continue;
++                enum Move m=gBattleMons[b].moves[j];
++                struct SG143Odds o=SG143CritOdds(b,v,m);
++                u32 power=SGTacticalMovePower(b,v,m);
++                if (!power || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return FALSE;
++                bool32 covered=physical==IsBattleMovePhysical(m);
++                u32 hi=SG143DamageRollsMode(b,v,m,bt,vt,power,0,NULL,FALSE,FALSE).high;
++                u32 bound=max(hi,IsBattleMovePhysical(m)?t.physical:t.special);
++                u32 after=covered?uq4_12_multiply_by_int_half_down(UQ_4_12(0.667),bound)+1:bound;
++                raw=max(raw,bound);post=max(post,after);
++                worst=max(worst,(10000*o.numerator+o.denominator-1)/o.denominator);
++                if (v==hitter && b==f && covered && SG144RiskUnits(SG143ScreenKOWeight(b,v,m,own,FALSE,o,SG143Accuracy(b,v,m)),o)>=5000) rescue=TRUE;
++            }
++            unreduced+=raw;reduced+=post;risk+=worst;
++        }
++        if (full>unreduced || reduced>=own || risk>1000) return FALSE;
++    }
++    return rescue;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -13280,6 +13398,20 @@
+                             }
+         }
+     }
++    /* Delayed KO after an opening screen. Both independently validate the real receipt. */
++    if (!screenFound && (forecast || prior) && !gBattleTurnCounter && SGDoubleLiveMask()==15)
++        for (u32 h=0;h<4;h+=2)
++            for (u32 f=1;f<4;f+=2)
++                for (u32 i=0;i<MAX_MON_MOVES;i++)
++                    for (u32 j=0;j<MAX_MON_MOVES;j++)
++                    {
++                        enum Move screen=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                        u8 mine=battler==h?i:j;
++                        if ((screen!=MOVE_REFLECT && screen!=MOVE_LIGHT_SCREEN) || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                            || (prior && (prior->move!=(battler==h?attack:screen) || prior->target!=(battler==h?f:h)))) continue;
++                        if (SG245LateScreenKO(h,f,screen,attack))
++                        {bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected;}
++                    }
+     /* Opening split is a forecast only; the second actor uses the exact
+      * actual first receipt. No future move or action order is committed. */
+     if (!screenFound && (forecast || prior) && !gBattleTurnCounter && SGDoubleLiveMask()==15)
