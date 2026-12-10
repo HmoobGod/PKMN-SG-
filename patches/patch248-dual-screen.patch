@@ -1,0 +1,20 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12837,6 +12837,17 @@
+     {
+         if (!SGTacticalMovePPAvailable(h,j)) continue;
+         enum Move m=gBattleMons[h].moves[j];if (m==screen) continue;
++        /* Patch248: an available opposite screen is a conditional alternative,
++         * not an attack. It cannot cover the early main lethal hit certified
++         * by the rescue predicate below. Retain all full-pressure, order,
++         * risk and actual partner receipt checks for the selected screen. */
++        if (m==(physical?MOVE_LIGHT_SCREEN:MOVE_REFLECT))
++        {
++            if (GetMoveEffect(m)!=(physical?EFFECT_LIGHT_SCREEN:EFFECT_REFLECT)
++                || GetBattlerMoveTargetType(h,m)!=TARGET_USER || !SG247Legal(h,m)
++                || !SG161DropKOAvailable(h,m)) return FALSE;
++            continue;
++        }
+         if (!SG247Attack(h,w,m) || GetMoveAdditionalEffectCount(m) || SG144AlternateMayKO(h,f,m,ht)) return FALSE;
+         struct SG143Odds o=SG143CritOdds(h,f,m);
+         if (!o.denominator || (o.numerator && SG143DamageRollsMode(h,f,m,ht,ft,SGTacticalMovePower(h,f,m),0,NULL,TRUE,FALSE).high>=hp)) return FALSE;
