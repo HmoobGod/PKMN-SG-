@@ -1,0 +1,19 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -11141,6 +11141,8 @@
+ }
+ 
+ /* Patch217: ability suppression forecast before the partner finish. */
++static bool32 SG232PersonalBoost(enum BattlerId helper, enum Move move);
++
+ static bool32 SG217AbilityFinish(enum BattlerId helper, enum BattlerId foe, enum Move move,
+                                const struct SGTacticalPlan *plan)
+ {
+@@ -11206,6 +11208,7 @@
+         }
+         if (!SGTacticalMovePPAvailable(helper,j)) continue;
+         enum Move m=gBattleMons[helper].moves[j];if (m==move) continue;
++        if (SG232PersonalBoost(helper,m)) continue;
+         if (IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
+             || GetMoveStrikeCount(m)>1 || !SG133StableActiveType(helper,m) || MoveIgnoresTargetAbility(m)
+             || !SG161DropKOAvailable(helper,m) || SG144AlternateMayKO(helper,foe,m,ht)) return FALSE;
