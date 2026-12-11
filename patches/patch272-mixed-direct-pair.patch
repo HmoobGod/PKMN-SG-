@@ -1,0 +1,40 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14212,9 +14212,26 @@
+         enum Move m=moves[b/2];enum Type bt[3];GetBattlerTypes(b,FALSE,bt);
+         if (!SG253Attack(b,f,m) || !SG253Attack(b,w,m) || GetMoveAdditionalEffectCount(m)
+             || !SGTacticalBeforeThreats(b,f,m) || !SGTacticalBeforeThreats(b,w,m)) return 0;
+-        u32 pp=0;
++        /* Patch272: enumerate all available ordinary alternatives before
++         * committing a coordinated pair. A reliable solo finish or any
++         * unmodeled support/priority option retains the legacy decision.
++         * Use the largest critical upper per actor, not just the selected
++         * move's odds. Only the selected attack contributes chip damage. */
++        u32 pp=0,critPeak=0;
+         for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(b,j))
+-        { if (gBattleMons[b].moves[j]!=m) return 0; pp=max(pp,gBattleMons[b].pp[j]); }
++        {
++            enum Move alt=gBattleMons[b].moves[j];
++            if (alt==m) { pp=max(pp,gBattleMons[b].pp[j]); continue; }
++            if (!SG253Attack(b,f,alt) || !SG253Attack(b,w,alt) || GetMoveAdditionalEffectCount(alt)
++                || !SGTacticalBeforeThreats(b,f,alt) || !SGTacticalBeforeThreats(b,w,alt)) return 0;
++            u32 ap=SGTacticalMovePower(b,f,alt);
++            if (!ap || ap!=GetMovePower(alt) || SGTacticalMovePower(b,w,alt)!=ap) return 0;
++            struct SGTacticalRange ar=SG143DamageRollsMode(b,f,alt,bt,ft,ap,0,NULL,FALSE,FALSE);
++            struct SG143Odds ao=SG143CritOdds(b,f,alt);
++            if (!ar.low || max(ar.high,SGTacticalPlainRange(b,f,alt,bt).high)>=hp
++                || !ao.denominator || ao.denominator>256 || ao.numerator>ao.denominator) return 0;
++            critPeak=max(critPeak,(10000*ao.numerator+ao.denominator-1)/ao.denominator);
++        }
+         u32 pw=SGTacticalMovePower(b,f,m);
+         if (!pw || pw!=GetMovePower(m) || SGTacticalMovePower(b,w,m)!=pw) return 0;
+         struct SGTacticalRange normal=SG143DamageRollsMode(b,f,m,bt,ft,pw,0,NULL,FALSE,FALSE);
+@@ -14222,7 +14239,7 @@
+         u32 low=min(normal.low,plain.low),high=max(normal.high,plain.high);
+         struct SG143Odds o=SG143CritOdds(b,f,m);
+         if (!low || high>=hp || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return 0;
+-        risk+=(10000*o.numerator+o.denominator-1)/o.denominator;sum+=low;
++        risk+=max(critPeak,(10000*o.numerator+o.denominator-1)/o.denominator);sum+=low;
+         if (pp>=2 && min(SGTacticalPlainRange(b,w,m,bt).low,
+                 SG143DamageRollsMode(b,w,m,bt,wt,pw,0,NULL,FALSE,FALSE).low)>=whp) cleanup=TRUE;
+     }
