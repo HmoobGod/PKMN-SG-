@@ -1,0 +1,149 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13802,6 +13802,121 @@
+     return known && rescue;
+ }
+ 
++/* Patch267: bridge one incoming physical hit with an Attack/Defense
++ * drop, then finish before the next hit. Credit only ordinary damage
++ * and replan from live HP on the next turn; no stored future choice. */
++static u32 SG267TickleBridge(enum BattlerId h, enum BattlerId f, enum Move drop, enum Move attack)
++{
++    enum BattlerId a=h^2,w=f^2;
++    if (!gBattleTurnCounter || !IsBattlerAlive(h) || !IsBattlerAlive(a) || !IsBattlerAlive(f)
++        || IsBattlerAlive(w) || gBattleMons[w].hp || gBattlersCount!=4 || gAbsentBattlerFlags!=(1u<<w)
++        || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
++        || drop!=MOVE_TICKLE || GetMoveEffect(drop)!=EFFECT_TICKLE
++        || !SG253Legal(h,drop) || !SG161DropKOAvailable(h,drop)
++        || GetMoveTarget(drop)!=TARGET_SELECTED || GetBattlerMoveTargetType(h,drop)!=TARGET_SELECTED
++        || GetMovePriority(drop)!=0 || SGTacticalAccuracy(h,f,drop)!=100 || SG143Accuracy(h,f,drop)!=100
++        || !SGTacticalReachable(h,f,drop) || SGTacticalRedirectRisk(h,f,drop)
++        || !SG253Attack(a,f,attack) || !IsBattleMovePhysical(attack) || GetMoveAdditionalEffectCount(attack)
++        || SGTacticalRecoveryEarly(h,a,drop,attack)
++        || SGTacticalEffectiveSpeed(h)<=SGTacticalEffectiveSpeed(f)
++        || SGTacticalEffectiveSpeed(a)>=SGTacticalEffectiveSpeed(f)) return 0;
++    enum Type ht[3],ft[3],at[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);GetBattlerTypes(a,FALSE,at);
++    if (SGTacticalStatusBlocked(f,drop,ft) || SGTacticalTrait(f,ABILITY_CLEAR_BODY)
++        || SGTacticalTrait(f,ABILITY_WHITE_SMOKE) || SGTacticalTrait(f,ABILITY_FULL_METAL_BODY)
++        || SGTacticalTrait(f,ABILITY_MIRROR_ARMOR) || SGTacticalTrait(f,ABILITY_CONTRARY)
++        || SGTacticalTrait(f,ABILITY_DEFIANT) || SGTacticalTrait(f,ABILITY_COMPETITIVE)
++        || SGTacticalTrait(f,ABILITY_SIMPLE) || SGTacticalTrait(f,ABILITY_HYPER_CUTTER)
++        || SGTacticalTrait(f,ABILITY_BIG_PECKS) || SGTacticalTrait(a,ABILITY_UNAWARE)
++        || SGTacticalTrait(h,ABILITY_UNAWARE) || SGTacticalTrait(f,ABILITY_PRESSURE)
++        || SGTacticalSideTrait(f,ABILITY_FLOWER_VEIL)
++        || (SGTacticalType(ft,TYPE_DARK) && SGTacticalTrait(h,ABILITY_PRANKSTER))) return 0;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
++            || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
++            || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
++            || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.transformed
++            || gBattleMons[b].volatiles.imprison || gBattleMons[b].volatiles.multipleTurns
++            || gBattleMons[b].volatiles.rechargeTimer || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++            || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
++            || gBattleMons[b].volatiles.throatChopTimer || SGTacticalPendingDamage(b)
++            || SGTacticalResidualCost(b) || gBattleStruct->battlerState[b].isFirstTurn==2
++            || (SGTacticalTrait(b,ABILITY_PLUS) && SGTacticalTrait(b^2,ABILITY_PLUS))) return 0;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return 0;
++        for (u32 j=0;j<NUM_BATTLE_STATS;j++) if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE) return 0;
++    }
++    u32 hp=gBattleMons[f].hp,lowered=SGTacticalLoweredOffense(f,STAT_ATK,1);
++    u32 defense=gBattleMons[f].defense*gStatStageRatios[DEFAULT_STAT_STAGE-1][0]/gStatStageRatios[DEFAULT_STAT_STAGE-1][1];
++    if (!hp || hp!=SGTacticalFocusHP(f) || !lowered || !defense) return 0;
++    struct SGTacticalPlan p={attack,f};
++    u32 ap=SGTacticalMovePower(a,f,attack);
++    if (!ap || ap!=GetMovePower(attack) || !SGTacticalPartnerHit(h,f,&p)) return 0;
++    struct SGTacticalRange chip=SG189DamageRollsMode(a,f,attack,at,ft,ap,0,NULL,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,defense);
++    /* This is a distinct two-turn plan, not an alternative one-hit Tickle finish. */
++    if (!chip.low || chip.high>=hp) return 0;
++    u32 direct=0,finish=0;
++    bool32 reserve=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (SGTacticalMovePPAvailable(a,j))
++        {
++            if (gBattleMons[a].moves[j]!=attack) return 0;
++            if (gBattleMons[a].pp[j]>=2) reserve=TRUE;
++        }
++        if (!SGTacticalMovePPAvailable(h,j) || gBattleMons[h].moves[j]==drop) continue;
++        enum Move m=gBattleMons[h].moves[j];
++        if (finish || !SG253Attack(h,f,m) || GetMoveAdditionalEffectCount(m) || !SGTacticalBeforeThreats(h,f,m)) return 0;
++        u32 power=SGTacticalMovePower(h,f,m),normal[SG138_ROLL_COUNT];
++        struct SG143Odds o=SG143CritOdds(h,f,m);
++        if (!power || power!=GetMovePower(m) || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return 0;
++        struct SGTacticalRange r=SG143DamageRollsMode(h,f,m,ht,ft,power,0,normal,FALSE,FALSE);
++        if (!r.low || SGTacticalPlainRange(h,f,m,ht).high>r.high) return 0;
++        finish=min(r.low,SGTacticalPlainRange(h,f,m,ht).low);
++        direct=SG144RiskUnits(100*(SG138KOCount(normal,hp)*(o.denominator-o.numerator)
++                   +SG138_ROLL_COUNT*o.numerator),o);
++    }
++    if (!reserve || !finish || chip.low+finish<hp || direct>2500) return 0;
++    bool32 known=FALSE,rescue=FALSE;
++    u32 margin=65535;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
++        enum Move m=gBattleMons[f].moves[j];known=TRUE;
++        if (gBattleMons[f].pp[j]<2 || !IsBattleMovePhysical(m) || GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetBattlerMoveTargetType(f,m)!=TARGET_SELECTED || GetMovePriority(m)!=0 || GetMoveStrikeCount(m)>1
++            || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m) || !SG133StableActiveType(f,m)
++            || IsZMove(m) || IsMaxMove(m) || SGTacticalRecoveryEarly(h,f,drop,m)
++            || !SGTacticalRecoveryEarly(a,f,attack,m)) return 0;
++        for (u32 v=0;v<4;v+=2)
++        {
++            enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++            struct SGTacticalThreat t=SGTacticalReadThreat(f,v);
++            u32 own=gBattleMons[v].hp,power=SGTacticalMovePower(f,v,m),full=SGTacticalPressure(v,vt);
++            struct SG143Odds o=SG143CritOdds(f,v,m);
++            if (!own || !t.known || t.special || full!=t.physical || !power || power!=GetMovePower(m)
++                || !o.denominator || o.denominator>256 || o.numerator>o.denominator
++                || SGTacticalTrait(v,ABILITY_UNAWARE)) return 0;
++            u32 reduced=SG143DamageRollsMode(f,v,m,ft,vt,power,lowered,NULL,FALSE,FALSE).high;
++            u32 upper=(10000*o.numerator+o.denominator-1)/o.denominator;
++            u32 before=0,after=0;
++            if (!reduced || reduced>=own || upper>1000 || !SG153DropRisk(f,v,own,lowered,&before,&after) || after>1000) return 0;
++            margin=min(margin,own-reduced);
++            /* Compare conditional risk without crediting a critical bypass.
++             * SG153DropRisk takes the maximum across options; require the
++             * matching option to have meaningful ordinary lethality too. */
++            u32 ordinary[SG138_ROLL_COUNT];
++            SG143DamageRollsMode(f,v,m,ft,vt,power,0,ordinary,FALSE,FALSE);
++            u32 thisBefore=SG144RiskUnits(SG143Accuracy(f,v,m)*SG138KOCount(ordinary,own)*(o.denominator-o.numerator),o);
++            if (thisBefore>direct+upper+2500) rescue=TRUE;
++        }
++    }
++    return known && rescue?margin:0;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -14382,6 +14497,24 @@
+                     {bestSlot=mine;bestTarget=battler==h?(h^2):f;goto sg137_selected;}
+                 }
+     }
++    /* Bridge an incoming physical hit with Tickle and a proven next-turn finish. */
++    if (!screenFound && (forecast || prior) && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
++    {
++        u32 bestDrop=0;
++        enum BattlerId f=IsBattlerAlive(1)?1:3;
++        for (u32 h=0;h<4;h+=2)
++            for (u32 i=0;i<MAX_MON_MOVES;i++)
++                for (u32 j=0;j<MAX_MON_MOVES;j++)
++                {
++                    enum Move drop=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                    u8 mine=battler==h?i:j;
++                    if ((r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                        || (prior && (prior->move!=(battler==h?attack:drop) || prior->target!=f))) continue;
++                    u32 score=SG267TickleBridge(h,f,drop,attack);
++                    if (score>bestDrop) {bestDrop=score;bestSlot=mine;bestTarget=f;}
++                }
++        if (bestDrop) goto sg137_selected;
++    }
+     /* A safe direct two-turn finish may avoid an unnecessary ally heal.
+      * Keep previously admitted support plans ahead of this comparison. */
+     if (!screenFound && (forecast || prior) && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
