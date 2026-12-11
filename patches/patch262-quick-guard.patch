@@ -1,0 +1,173 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -12986,6 +12986,31 @@
+         && GetMoveEffect(m)==EFFECT_RESTORE_HP && GetMoveTarget(m)==TARGET_USER
+         && GetMovePriority(m)==0 && !GetMoveAdditionalEffectCount(m);
+ }
++/* Patch262: only for a priority-side guard paired with a noncontact
++ * ordinary finisher. These owned traits cannot add an opposing priority
++ * action or bypass the guard. Damage-increasing traits are not credited
++ * as extra finishing damage; contact and electric absorption are handled
++ * separately. Keep the existing enemy trait admission unchanged. */
++static bool32 SG262QuickTrait(enum BattlerId b, enum Ability ability)
++{
++    if (SG247KnownTrait(b,ability)) return TRUE;
++    if (!IsOnPlayerSide(b)) return FALSE;
++    switch (ability)
++    {
++    case ABILITY_VOLT_ABSORB: case ABILITY_HYPER_CUTTER:
++    case ABILITY_ROUGH_SKIN: case ABILITY_TECHNICIAN:
++    case ABILITY_POISON_TOUCH: case ABILITY_TOUGH_CLAWS: return TRUE;
++    default: return FALSE;
++    }
++}
++static bool32 SG262QuickKnown(enum BattlerId b)
++{
++    if (!SG262QuickTrait(b,gBattleMons[b].ability)) return FALSE;
++    for (u32 i=0;i<ARRAY_COUNT(gBattleMons[b].innates);i++)
++        if (!SG262QuickTrait(b,gBattleMons[b].innates[i])
++            || (gBattleMons[b].innates[i]!=ABILITY_NONE && !SG143Trait(b,gBattleMons[b].innates[i]))) return FALSE;
++    return TRUE;
++}
+ static u32 SG253FollowFinisher(enum BattlerId h, enum BattlerId f, enum Move heal, enum Move attack)
+ {
+     enum BattlerId a=h^2,w=f^2;
+@@ -13011,6 +13036,8 @@
+      * Follow Me, only spread moves are covered; require every option to
+      * be covered, no bypass, and the reliable late finisher's exact receipt. */
+     bool32 wide=heal==MOVE_WIDE_GUARD;
++    bool32 quick=heal==MOVE_QUICK_GUARD;
++    bool32 sideGuard=wide || quick;
+     /* Gen6+ native Wide Guard does not fail on consecutive use. Admit
+      * a single repeat after the exact previous Wide Guard; all other
+      * protections retain their original consecutive-use restrictions. */
+@@ -13024,6 +13051,15 @@
+         && !GetMoveAdditionalEffectCount(heal) && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f)
+         && (wideFresh || wideRepeat)
+         && gProtectStructs[h].protected==PROTECT_NONE && gProtectStructs[a].protected==PROTECT_NONE;
++    bool32 quickFresh=quick && !gBattleMons[h].volatiles.consecutiveMoveUses
++        && gLastMoves[h]!=heal && gLastResultingMoves[h]!=heal;
++    bool32 quickRepeat=quick && gBattleMons[h].volatiles.consecutiveMoveUses==1
++        && gLastMoves[h]==heal && gLastResultingMoves[h]==heal;
++    bool32 quickValid=quick && GetMoveEffect(heal)==EFFECT_PROTECT
++        && GetMoveProtectMethod(heal)==PROTECT_QUICK_GUARD && GetConfig(B_QUICK_GUARD)>=GEN_6
++        && GetMoveTarget(heal)==TARGET_USER && GetMovePriority(heal)>0
++        && !GetMoveAdditionalEffectCount(heal) && (quickFresh || quickRepeat)
++        && gProtectStructs[h].protected==PROTECT_NONE && gProtectStructs[a].protected==PROTECT_NONE;
+     /* Patch260: follow through on an actual prior team heal. Replan
+      * the last attack with live HP rather than assuming the prior
+      * Life Dew left sufficient reserve for the next incoming hit. */
+@@ -13049,16 +13085,16 @@
+         || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
+-        || (!guardValid && !redirectValid && !wideValid && !dewValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
++        || (!guardValid && !redirectValid && !wideValid && !quickValid && !dewValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
+         || GetBattlerMoveTargetType(h,heal)!=TARGET_USER
+-        || (!guard && !redirect && !wide && !dew && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
++        || (!guard && !redirect && !sideGuard && !dew && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
+         || !SGTacticalAllyHealSafe(h,a)
+         || !SG253Attack(a,f,attack) || !SG247FinishEffect(attack)
+         || SGTacticalRecoveryEarly(h,a,heal,attack)) return 0;
+     for (u32 b=0;b<4;b++)
+     {
+         if (!IsBattlerAlive(b)) continue;
+-        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !(quick?SG262QuickKnown(b):SG247Known(b))
+             || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
+             || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
+             || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.transformed
+@@ -13076,12 +13112,19 @@
+     enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
+     struct SGTacticalPlan p={attack,f};
+     u32 partnerLow=SGTacticalPartnerHit(h,f,&p);
++    if (quick)
++    {
++        enum Type at[3];GetBattlerTypes(a,FALSE,at);
++        u32 pwr=SGTacticalMovePower(a,f,attack);
++        if (!pwr || pwr!=GetMovePower(attack) || GetMoveAdditionalEffectCount(attack)) return 0;
++        partnerLow=min(partnerLow,SG143DamageRollsMode(a,f,attack,at,ft,pwr,0,NULL,FALSE,FALSE).low);
++    }
+     if (!hp || hp!=SGTacticalFocusHP(f) || !partnerLow) return 0;
+     /* Two-turn defense is not an assumed future action. Prove two
+      * ordinary hits can finish, reserve PP for both guard/attack actions,
+      * and replan with the live remaining HP and native receipt next turn.
+      * No repeated multi-turn extension beyond the one finishing repeat. */
+-    bool32 wideTwo=wide && wideFresh && partnerLow<hp && 2*partnerLow>=hp;
++    bool32 wideTwo=((wide && wideFresh) || quickFresh) && partnerLow<hp && 2*partnerLow>=hp;
+     if (partnerLow<hp && !wideTwo) return 0;
+     if (wideTwo)
+     {
+@@ -13104,6 +13147,19 @@
+         if (!SGTacticalMovePPAvailable(h,j)) continue;
+         enum Move m=gBattleMons[h].moves[j];
+         if (m==heal || SG253SelfHeal(m)) continue;
++        /* Ordinary direct attacks cannot preempt positive enemy priority.
++         * Do not displace another priority or unmodeled support option. */
++        if (quick)
++        {
++            if (!SG253Legal(h,m) || IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT
++                || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED
++                || GetMovePriority(m)!=0 || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)
++                || !SG133StableActiveType(h,m) || MoveIgnoresTargetAbility(m)
++                || !SGTacticalReachable(h,f,m) || SGTacticalRedirectRisk(h,f,m)
++                || SGTacticalChargeExposure(h,f,m) || SGTacticalAttackCost(h,f,m,hp)
++                || SGTacticalBeforeThreats(h,f,m)) return 0;
++            continue;
++        }
+         if (guard || (redirect && !fastRedirect))
+         {
+             /* In the priority plan, ordinary alternatives are strictly
+@@ -13138,11 +13194,11 @@
+     {
+         if (!SGTacticalMovePPAvailable(a,j)) continue;
+         enum Move m=gBattleMons[a].moves[j];
+-        if (m!=attack && (!SG253Attack(a,f,m) || GetMoveAdditionalEffectCount(m) || SGTacticalBeforeThreats(a,f,m))) return 0;
++        if (m!=attack && (quick || !SG253Attack(a,f,m) || GetMoveAdditionalEffectCount(m) || SGTacticalBeforeThreats(a,f,m))) return 0;
+     }
+     if ((guard || redirect) && ((!fastRedirect && SGTacticalEffectiveSpeed(f)<=SGTacticalEffectiveSpeed(h))
+         || SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY))) return 0;
+-    if (wide && (SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY)
++    if (sideGuard && (SGTacticalTrait(f,ABILITY_UNSEEN_FIST) || SGTacticalTrait(f,ABILITY_TIDAL_DEITY)
+         || SGTacticalTrait(f,ABILITY_NULL_SPACE))) return 0;
+     if (redirect && (gBattleMons[w].hp || SGTacticalTrait(f,ABILITY_PROPELLER_TAIL)
+         || SGTacticalTrait(f,ABILITY_STALWART))) return 0;
+@@ -13161,6 +13217,8 @@
+             || !SG133StableActiveType(f,m) || SGTacticalRecoveryEarly(h,f,heal,m)
+             || !SGTacticalRecoveryEarly(a,f,attack,m)
+             || (wide && (GetMovePriority(m)!=0 || MoveMakesContact(m) || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)))
++            || (quick && (GetMovePriority(m)<=0 || GetMovePriority(m)>=GetMovePriority(heal)
++                || MoveMakesContact(m) || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)))
+             || ((guard || redirect) && (GetMovePriority(m)!=0 || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m)
+                 || (!fastRedirect && !SGTacticalRecoveryEarly(h,f,MOVE_TACKLE,m))))) return 0;
+         for (u32 v=0;v<4;v+=2)
+@@ -13173,16 +13231,16 @@
+             u32 high=SG143DamageRollsMode(f,v,m,ft,vt,power,0,NULL,FALSE,FALSE).high;
+             u32 bound=max(full,max(high,max(t.physical,t.special)));
+             u32 after=dew?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/4)
+-                :v==h && !guard && !redirect && !wide?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
++                :v==h && !guard && !redirect && !sideGuard?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
+             /* Endure can leave the helper at one HP. No damage reduction
+              * is credited to the partner. The clean-state checks above
+              * exclude residual damage and the sole foe's multi-hit moves. */
+-            u32 received=wide?0:redirect && v==a?0:guard && v==h?(endure?min(bound,own-1):0):bound;
++            u32 received=sideGuard?0:redirect && v==a?0:guard && v==h?(endure?min(bound,own-1):0):bound;
+             if (received>=after || (10000*o.numerator+o.denominator-1)/o.denominator>1000) return 0;
+             margin=min(margin,after-received);
+             /* Union bound: failure to KO plus the foe's lethal hit does not
+              * require independence. This is conditional on attacking h. */
+-            if (wide)
++            if (sideGuard)
+             {
+                 /* For the motivation, do not overstate lethal spread risk
+                  * using an upper damage estimate. The scoped ordinary model
+@@ -13193,7 +13251,8 @@
+                 if (SGTacticalTrait(v,ABILITY_ICE_SCALES) && !IsBattleMovePhysical(m)) low/=2;
+                 if (SGTacticalTrait(v,ABILITY_THICK_FAT) && (GetMoveType(m)==TYPE_FIRE || GetMoveType(m)==TYPE_ICE)) low/=2;
+                 if (IsSoundMove(m) && SGTacticalTrait(v,ABILITY_SOUNDPROOF)) low=0;
+-                if (GetMoveType(m)==TYPE_ELECTRIC && SGTacticalTrait(v,ABILITY_LIGHTNING_ROD)) low=0;
++                if (GetMoveType(m)==TYPE_ELECTRIC && (SGTacticalTrait(v,ABILITY_LIGHTNING_ROD)
++                    || (quick && SGTacticalTrait(v,ABILITY_VOLT_ABSORB)))) low=0;
+                 if (GetMoveType(m)==TYPE_FIRE && SGTacticalTrait(v,ABILITY_SMOULDERING)) low=0;
+                 if (low>=own && SG143Accuracy(f,v,m)>=75) rescue=TRUE;
+             }
