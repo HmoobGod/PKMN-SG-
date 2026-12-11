@@ -1,0 +1,63 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13024,6 +13024,17 @@
+         && !GetMoveAdditionalEffectCount(heal) && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f)
+         && (wideFresh || wideRepeat)
+         && gProtectStructs[h].protected==PROTECT_NONE && gProtectStructs[a].protected==PROTECT_NONE;
++    /* Patch260: follow through on an actual prior team heal. Replan
++     * the last attack with live HP rather than assuming the prior
++     * Life Dew left sufficient reserve for the next incoming hit. */
++    bool32 dew=heal==MOVE_LIFE_DEW;
++    bool32 dewValid=dew && GetMoveEffect(heal)==EFFECT_LIFE_DEW
++        && GetMoveTarget(heal)==TARGET_USER && GetMovePriority(heal)==0
++        && !GetMoveAdditionalEffectCount(heal)
++        && gLastMoves[h]==heal && gLastResultingMoves[h]==heal
++        && gLastMoves[a]==attack && gLastResultingMoves[a]==attack
++        && !gBattleMons[h].volatiles.healBlock && !gBattleMons[a].volatiles.healBlock
++        && (gBattleMons[h].hp<gBattleMons[h].maxHP || gBattleMons[a].hp<gBattleMons[a].maxHP);
+     bool32 endure=heal==MOVE_ENDURE;
+     bool32 guard=heal==MOVE_PROTECT || endure;
+     bool32 guardValid=guard && GetMoveEffect(heal)==(endure?EFFECT_ENDURE:EFFECT_PROTECT)
+@@ -13038,9 +13049,9 @@
+         || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
+-        || (!guardValid && !redirectValid && !wideValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
++        || (!guardValid && !redirectValid && !wideValid && !dewValid && !SG253SelfHeal(heal)) || !SG161DropKOAvailable(h,heal) || !SG253Legal(h,heal)
+         || GetBattlerMoveTargetType(h,heal)!=TARGET_USER
+-        || (!guard && !redirect && !wide && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
++        || (!guard && !redirect && !wide && !dew && (gBattleMons[h].volatiles.healBlock || gBattleMons[h].hp>=gBattleMons[h].maxHP))
+         || !SGTacticalAllyHealSafe(h,a)
+         || !SG253Attack(a,f,attack) || !SG247FinishEffect(attack)
+         || SGTacticalRecoveryEarly(h,a,heal,attack)) return 0;
+@@ -13161,7 +13172,8 @@
+             if (!own || !t.known || full>=65535 || !power || !o.denominator || o.denominator>256 || o.numerator>o.denominator) return 0;
+             u32 high=SG143DamageRollsMode(f,v,m,ft,vt,power,0,NULL,FALSE,FALSE).high;
+             u32 bound=max(full,max(high,max(t.physical,t.special)));
+-            u32 after=v==h && !guard && !redirect && !wide?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
++            u32 after=dew?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/4)
++                :v==h && !guard && !redirect && !wide?min(gBattleMons[v].maxHP,own+gBattleMons[v].maxHP/2):own;
+             /* Endure can leave the helper at one HP. No damage reduction
+              * is credited to the partner. The clean-state checks above
+              * exclude residual damage and the sole foe's multi-hit moves. */
+@@ -13185,6 +13197,20 @@
+                 if (GetMoveType(m)==TYPE_FIRE && SGTacticalTrait(v,ABILITY_SMOULDERING)) low=0;
+                 if (low>=own && SG143Accuracy(f,v,m)>=75) rescue=TRUE;
+             }
++            else if (dew)
++            {
++                /* Conditional risk, not a claim about enemy targeting.
++                 * Count every critical as a possible direct KO in the
++                 * alternative above. Require a substantial survival gain
++                 * and independently safe capped quarter heals for BOTH. */
++                u32 before=SG144RiskUnits(SG143ScreenKOWeight(f,v,m,own,FALSE,o,SG143Accuracy(f,v,m)),o);
++                u32 afterUpper=(10000*o.numerator+o.denominator-1)/o.denominator;
++                /* Union bound, no independence assumption: subtract the
++                 * entire immediate-KO upper bound and every possible
++                 * critical after the heal. Require >=25 percentage points
++                 * of remaining conditional survival improvement. */
++                if (after>own && before>direct+afterUpper+2500) rescue=TRUE;
++            }
+             else if (v==(redirect?a:h) && SG144RiskUnits(SG143ScreenKOWeight(f,v,m,own,FALSE,o,SG143Accuracy(f,v,m)),o)>=7500) rescue=TRUE;
+         }
+     }
