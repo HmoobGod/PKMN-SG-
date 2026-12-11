@@ -1,0 +1,62 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -13011,12 +13011,18 @@
+      * Follow Me, only spread moves are covered; require every option to
+      * be covered, no bypass, and the reliable late finisher's exact receipt. */
+     bool32 wide=heal==MOVE_WIDE_GUARD;
++    /* Gen6+ native Wide Guard does not fail on consecutive use. Admit
++     * a single repeat after the exact previous Wide Guard; all other
++     * protections retain their original consecutive-use restrictions. */
++    bool32 wideRepeat=wide && gBattleMons[h].volatiles.consecutiveMoveUses==1
++        && gLastMoves[h]==MOVE_WIDE_GUARD && gLastResultingMoves[h]==MOVE_WIDE_GUARD;
++    bool32 wideFresh=!gBattleMons[h].volatiles.consecutiveMoveUses
++        && gLastMoves[h]!=MOVE_WIDE_GUARD && gLastResultingMoves[h]!=MOVE_WIDE_GUARD;
+     bool32 wideValid=wide && GetMoveEffect(heal)==EFFECT_PROTECT
+         && GetMoveProtectMethod(heal)==PROTECT_WIDE_GUARD && GetConfig(B_WIDE_GUARD)>=GEN_6
+         && GetMoveTarget(heal)==TARGET_USER && GetMovePriority(heal)>0
+         && !GetMoveAdditionalEffectCount(heal) && SGTacticalEffectiveSpeed(h)>SGTacticalEffectiveSpeed(f)
+-        && !gBattleMons[h].volatiles.consecutiveMoveUses
+-        && gLastMoves[h]!=MOVE_WIDE_GUARD && gLastResultingMoves[h]!=MOVE_WIDE_GUARD
++        && (wideFresh || wideRepeat)
+         && gProtectStructs[h].protected==PROTECT_NONE && gProtectStructs[a].protected==PROTECT_NONE;
+     bool32 endure=heal==MOVE_ENDURE;
+     bool32 guard=heal==MOVE_PROTECT || endure;
+@@ -13058,7 +13064,27 @@
+     u32 hp=gBattleMons[f].hp;
+     enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
+     struct SGTacticalPlan p={attack,f};
+-    if (!hp || hp!=SGTacticalFocusHP(f) || SGTacticalPartnerHit(h,f,&p)<hp) return 0;
++    u32 partnerLow=SGTacticalPartnerHit(h,f,&p);
++    if (!hp || hp!=SGTacticalFocusHP(f) || !partnerLow) return 0;
++    /* Two-turn defense is not an assumed future action. Prove two
++     * ordinary hits can finish, reserve PP for both guard/attack actions,
++     * and replan with the live remaining HP and native receipt next turn.
++     * No repeated multi-turn extension beyond the one finishing repeat. */
++    bool32 wideTwo=wide && wideFresh && partnerLow<hp && 2*partnerLow>=hp;
++    if (partnerLow<hp && !wideTwo) return 0;
++    if (wideTwo)
++    {
++        if (GetMoveAdditionalEffectCount(attack) || !GetMovePower(attack)
++            || SGTacticalMovePower(a,f,attack)!=GetMovePower(attack)) return 0;
++        bool32 guardPP=FALSE, attackPP=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            if (gBattleMons[h].moves[j]==heal && gBattleMons[h].pp[j]>=2) guardPP=TRUE;
++            if (gBattleMons[a].moves[j]==attack && gBattleMons[a].pp[j]>=2) attackPP=TRUE;
++        }
++        if (!guardPP || !attackPP || SGTacticalTrait(f,ABILITY_PRESSURE)
++            || SGTacticalTrait(a,ABILITY_PRESSURE) || SGTacticalTrait(h,ABILITY_PRESSURE)) return 0;
++    }
+     /* No reliable immediate attack is traded away. Include every critical
+      * as possible direct KO, rather than claim it is impossible. */
+     u32 direct=0;
+@@ -13115,6 +13141,9 @@
+     {
+         if (!SGTacticalEnemyMoveAvailable(f,j)) continue;
+         enum Move m=gBattleMons[f].moves[j];known=TRUE;
++        /* Avoid assuming the enemy still has a covered move on turn two.
++         * An exhausted move could force Struggle; current native PP is real. */
++        if (wideTwo && gBattleMons[f].pp[j]<2) return 0;
+         if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=(wide?TARGET_BOTH:TARGET_SELECTED)
+             || GetBattlerMoveTargetType(f,m)!=(wide?TARGET_BOTH:TARGET_SELECTED) || GetMoveStrikeCount(m)>1
+             || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m)
