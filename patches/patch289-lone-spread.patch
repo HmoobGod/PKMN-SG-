@@ -1,0 +1,34 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15244,7 +15244,7 @@
+ {
+     *atk=*spa=0;
+     if (m<=MOVE_NONE || m>=MOVES_COUNT || IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT
+-        || GetMoveTarget(m)!=TARGET_SELECTED || GetMovePriority(m)!=0
++        || (GetMoveTarget(m)!=TARGET_SELECTED && GetMoveTarget(m)!=TARGET_BOTH) || GetMovePriority(m)!=0
+         || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)!=1 || MoveIgnoresTargetAbility(m)) return 0;
+     const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,0);
+     if (e->self || e->onlyIfTargetRaisedStats || e->onChargeTurnOnly || e->preAttackEffect || e->chance!=100) return 0;
+@@ -15257,7 +15257,12 @@
+ }
+ static bool32 SG288DropRange(enum BattlerId h,enum BattlerId f,enum Move m,u32 *upper, int *atk, int *spa)
+ {
+-    if (!SG288DropSteps(m,atk,spa) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED
++    bool32 spread=GetMoveTarget(m)==TARGET_BOTH;
++    /* The native TARGET_BOTH anchor is the sole live opponent. No ally
++     * damage, second-foe KO/retarget, or replacement assumption. */
++    if (spread && (IsBattlerAlive(f^2) || !(f&1) || !IsBattlerAlive(f)
++        || gBattlersCount!=4 || gAbsentBattlerFlags!=(1u<<(f^2)) || MoveMakesContact(m))) return FALSE;
++    if (!SG288DropSteps(m,atk,spa) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=(spread?TARGET_BOTH:TARGET_SELECTED)
+         || !SG133StableActiveType(h,m) || !SGTacticalReachable(h,f,m) || SGTacticalRedirectRisk(h,f,m)
+         || SG143Accuracy(h,f,m)!=100 || SGTacticalAccuracy(h,f,m)!=100 || SGTacticalTrait(h,ABILITY_SHEER_FORCE)
+         || SGTacticalTrait(f,ABILITY_SHIELD_DUST) || SGTacticalHeld(f,HOLD_EFFECT_COVERT_CLOAK)
+@@ -15278,7 +15283,7 @@
+     enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
+     u32 pw=SGTacticalMovePower(h,f,m);if (!pw || pw!=GetMovePower(m)) return FALSE;
+     struct SGTacticalRange normal=SG143DamageRollsMode(h,f,m,ht,ft,pw,0,NULL,FALSE,FALSE);
+-    struct SGTacticalRange plain=SGTacticalPlainRange(h,f,m,ht);
++    struct SGTacticalRange plain=spread?SGTacticalDamageRange(h,f,m,ht,ft):SGTacticalPlainRange(h,f,m,ht);
+     if (!normal.low || !plain.low) return FALSE;
+     *upper=max(SG143DamageRollsMode(h,f,m,ht,ft,pw,0,NULL,TRUE,FALSE).high,
+         uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),max(normal.high,plain.high))+1);
