@@ -1,0 +1,90 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14296,7 +14296,7 @@
+  * move, and uses the other foe's FULL current HP (no speculative chip). */
+ struct SG273Action { enum Move move; enum BattlerId target; u32 low, high; u8 role; int atk, spa; };
+ enum { SG273_ATTACK=1, SG273_SCREEN, SG273_HEAL, SG273_DROP, SG274_GUARD, SG274_REDIRECT };
+-static bool32 SG273ScopeEx(bool32 replacement)
++static bool32 SG279ScopeEx(bool32 replacement, bool32 revealed)
+ {
+     if (SGDoubleLiveMask()!=15 || gBattlersCount!=4 || gAbsentBattlerFlags
+         || !SGDoubleScope(0) || !SGDoubleScope(2) || (!replacement && CountUsablePartyMons(1))
+@@ -14314,7 +14314,9 @@
+             || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
+             || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
+             || gBattleMons[b].volatiles.throatChopTimer || SGTacticalPendingDamage(b) || SGTacticalResidualCost(b)
+-            || gBattleStruct->battlerState[b].isFirstTurn==2
++            || (gBattleStruct->battlerState[b].isFirstTurn==2
++                && (!revealed || !(b&1) || !gBattleTurnCounter || gBattlerPartyIndexes[b]<2
++                    || SGTacticalTrait(0,ABILITY_STAKEOUT) || SGTacticalTrait(2,ABILITY_STAKEOUT)))
+             || (SGTacticalTrait(b,ABILITY_PLUS) && SGTacticalTrait(b^2,ABILITY_PLUS))) return FALSE;
+         for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
+         for (u32 j=0;j<NUM_BATTLE_STATS;j++) if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE) return FALSE;
+@@ -14335,6 +14337,11 @@
+     }
+     return TRUE;
+ }
++/* Old admission (including first-turn guard) remains exact. The new
++ * revealed-only path excludes all enemy non-HIT, variable-power, priority
++ * and secondary-effect options; only ordinary owned moves can be selected.
++ * Stakeout on either owned attacker is excluded against fresh targets. */
++static bool32 SG273ScopeEx(bool32 replacement) { return SG279ScopeEx(replacement,FALSE); }
+ static bool32 SG273Scope(void) { return SG273ScopeEx(FALSE); }
+ static bool32 SG273AttackRange(enum BattlerId b, enum BattlerId f, enum Move m, u32 *low, u32 *high)
+ {
+@@ -14469,7 +14476,8 @@
+     }
+     return FALSE;
+ }
+-static u32 SG273Pair(const struct SG273Action acts[2], bool32 extended)
++static bool32 SG277FlexibleAnswers(struct Pokemon *mon,enum BattlerId actor,u32 requiredPP);
++static u32 SG279Pair(const struct SG273Action acts[2], bool32 extended, bool32 replacement)
+ {
+     enum BattlerId kill[4]={4,4,4,4}, support=4;
+     u32 kills=0,late=0;
+@@ -14483,6 +14491,7 @@
+         else {if (support!=4) return 0;support=b;}
+     }
+     if (!kills) return 0;
++    if (replacement && (kills!=1 || support==4 || !SG277FlexibleAnswers(NULL,support^2,3))) return 0;
+     if (acts[0].role==SG273_ATTACK && acts[1].role==SG273_ATTACK && acts[0].target==acts[1].target) return 0;
+     enum BattlerId remain=kill[1]==4?1:3;
+     if (kills==1 && !SG273Cleanup(remain,acts,&late)) return 0;
+@@ -14570,12 +14579,17 @@
+         if (total+critExtra>=after && risk>1000) return 0;
+         if (s ? base>=own : raw>=own) rescue=TRUE;
+         u32 left=after-total;
++        /* Reserve uncertainty margin, not a guarantee against unseen moves. */
++        if (replacement && (left<=critExtra+(gBattleMons[v].maxHP+3)/4)) return 0;
+         minLeft=min(minLeft,left*1000/gBattleMons[v].maxHP);totalLeft+=left*1000/gBattleMons[v].maxHP;
+     }
+     if (!rescue) return 0;
+     return kills*1000000+minLeft*100+totalLeft+1;
+ }
+ 
++static u32 SG273Pair(const struct SG273Action acts[2], bool32 extended)
++{ return SG279Pair(acts,extended,FALSE); }
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -15357,7 +15371,9 @@
+          * native partner move/target receipt for the second selection. */
+         /* Patch275: an unused owned reserve does not invalidate an active pair.
+          * Do not compete with an already selected native switch. */
+-        if (SG273Scope() && (!CountUsablePartyMons(0)
++        bool32 replacement279=gBattleTurnCounter && CountUsablePartyMons(1)==1
++            && (gBattlerPartyIndexes[1]>=2 || gBattlerPartyIndexes[3]>=2) && SG279ScopeEx(TRUE,TRUE);
++        if ((SG273Scope() || replacement279) && (!CountUsablePartyMons(0)
+             || (gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)))
+         {
+             u32 pairBest=0;
+@@ -15378,7 +15394,7 @@
+                                 || (prior && (prior->move!=m || prior->target!=u))
+                                 || !SG273ActionRead(battler^2,m,u,&b,pass!=0)) continue;
+                             acts[battler/2]=a;acts[(battler^2)/2]=b;
+-                            u32 score=SG273Pair(acts,pass!=0);
++                            u32 score=SG279Pair(acts,pass!=0,replacement279);
+                             if (score && i==originalSlot && t==originalTarget) originalViable=TRUE;
+                             if (score>pairBest) {pairBest=score;bestSlot=i;bestTarget=t;}
+                         }
