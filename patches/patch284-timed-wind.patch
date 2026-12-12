@@ -1,0 +1,214 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14860,6 +14860,162 @@
+     return rescue?1000000+minMargin*100+sumMargin+1:0;
+ }
+ 
++
++/* Patch284: whole-pair speed rescue, not an inferred enemy action.
++ * Native Gen8 order recalculation enables a full-current-HP timely KO.
++ * Charge the other enemy's complete critical upper hit this turn; prove
++ * full-current-HP next-turn cleanup without assuming chip or enemy targets. */
++enum { SG284_WIND=8 };
++static bool32 SG284Read(enum BattlerId b, enum Move m, enum BattlerId t, struct SG273Action *a)
++{
++    if (SG282Read(b,m,t,a)) return TRUE;
++    if (t!=b || m<=MOVE_NONE || m>=MOVES_COUNT || GetMoveEffect(m)!=EFFECT_TAILWIND
++        || GetMovePriority(m)!=0 || GetMoveTarget(m)!=TARGET_USER || GetBattlerMoveTargetType(b,m)!=TARGET_USER
++        || GetMoveAdditionalEffectCount(m) || !SG253Legal(b,m) || !SGTacticalComboAvailable(b,m)
++        || !SGTacticalAllyHealSafe(b,b^2) || !SGTacticalTailwindSafe(b)) return FALSE;
++    *a=(struct SG273Action){.move=m,.target=t,.role=SG284_WIND};return TRUE;
++}
++static u32 SG284WindSpeed(enum BattlerId b)
++{
++    return SGTacticalEffectiveSpeedWithWind(b,gBattleMons[b].statStages[STAT_SPEED],TRUE);
++}
++static u32 SG284Pair(const struct SG273Action acts[2])
++{
++    enum BattlerId h=acts[0].role==SG284_WIND?0:2,a=h^2;
++    const struct SG273Action *s=&acts[h/2],*d=&acts[a/2];
++    if (s->role!=SG284_WIND || d->role!=SG273_ATTACK
++        || GetConfig(B_RECALC_TURN_AFTER_ACTIONS)<GEN_8) return 0;
++    enum BattlerId f=d->target,w=f^2;
++    u32 hs=SGTacticalEffectiveSpeed(h),as=SGTacticalEffectiveSpeed(a),fs=SGTacticalEffectiveSpeed(f),ws=SGTacticalEffectiveSpeed(w);
++    if (!hs || !as || !fs || !ws || hs<=max(as,max(fs,ws)) || as>=fs || SG284WindSpeed(a)<=fs
++        || d->low<gBattleMons[f].hp || SG132AdditionalBlock(f,d->move)
++        || SG274DirectAlternative(h,f) || SG274SplitDirect(h)) return 0;
++    /* No benefit or ordering credit from unmodelled wind reactions. */
++    for (u32 b=0;b<4;b++)
++        if (SGTacticalTrait(b,ABILITY_WIND_RIDER) || SGTacticalTrait(b,ABILITY_WIND_CHIME)) return 0;
++    u32 low[2]={0};bool32 solo=FALSE;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[b].moves[j];u32 l,u;
++        if (SGTacticalMovePPAvailable(b,j) && gBattleMons[b].pp[j]>(m==acts[b/2].move)
++            && SG273AttackRange(b,w,m,&l,&u) && !SG132AdditionalBlock(w,m)
++            && SG284WindSpeed(b)>ws)
++        {
++            if (l>=gBattleMons[w].hp) solo=TRUE;
++            else if (u<gBattleMons[w].hp) low[b/2]=max(low[b/2],l);
++        }
++    }
++    if (!solo && (!low[0] || !low[1] || low[0]+low[1]<gBattleMons[w].hp)) return 0;
++    bool32 rescue=FALSE;u32 minMargin=1000,sumMargin=0;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 hp=gBattleMons[v].hp,mhp=gBattleMons[v].maxHP,raw=0,cost=0;
++        for (u32 e=1;e<4;e+=2)
++        {
++            enum Type et[3];GetBattlerTypes(e,FALSE,et);
++            struct SGTacticalThreat t=SGTacticalReadThreat(e,v);if (!t.known) return 0;
++            u32 ordinary=0,peak=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(e,j))
++            {
++                enum Move m=gBattleMons[e].moves[j];u32 pw=GetMovePower(m);
++                if (!pw || SGTacticalMovePower(e,v,m)!=pw || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return 0;
++                u32 hi=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(e,v,m,et,vt,pw,0,NULL,FALSE,FALSE).high);
++                u32 crit=max(SG143DamageRollsMode(e,v,m,et,vt,pw,0,NULL,TRUE,FALSE).high,uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),hi)+1);
++                ordinary=max(ordinary,hi);peak=max(peak,crit);
++                if (e==f && !SG132AdditionalBlock(v,m) && !SGTacticalRedirectRisk(e,v,m)
++                    && SG143Accuracy(e,v,m)>=75 && min(SGTacticalDamageRange(e,v,m,et,vt).low,SG143DamageRollsMode(e,v,m,et,vt,pw,0,NULL,FALSE,FALSE).low)>=hp) rescue=TRUE;
++            }
++            raw+=ordinary;if (e==w) cost=peak;
++        }
++        if (!hp || !mhp || SGTacticalPressure(v,vt)>raw || cost>=hp) return 0;
++        u32 margin=(hp-cost)*1000/mhp;minMargin=min(minMargin,margin);sumMargin+=margin;
++    }
++    return rescue?1000000+minMargin*100+sumMargin+1:0;
++}
++
++/* Patch284: later-turn speed rescue in a mixed, independently modeled moveset.
++ * Preserve the original single-option path and all prior accepted plans. */
++static bool32 SG284LateWind(enum BattlerId h, enum BattlerId f, enum Move attack)
++{
++    enum BattlerId a=h^2,w=f^2;
++    enum Move help=MOVE_TAILWIND;
++    if (!gBattleTurnCounter || !IsBattlerAlive(h) || !IsBattlerAlive(a) || !IsBattlerAlive(f)
++        || IsBattlerAlive(w) || gBattleMons[w].hp || gBattlersCount!=4 || gAbsentBattlerFlags!=(1u<<w)
++        || !SGDoubleScope(h) || !SGDoubleScope(a) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
++        || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3
++        || GetConfig(B_RECALC_TURN_AFTER_ACTIONS)<GEN_8 || GetMoveEffect(help)!=EFFECT_TAILWIND || GetMoveTarget(help)!=TARGET_USER
++        || GetBattlerMoveTargetType(h,help)!=TARGET_USER || GetMovePriority(help)!=0
++        || !SG253Legal(h,help) || !SG161DropKOAvailable(h,help) || !SGTacticalComboAvailable(h,help)
++        || !SGTacticalAllyHealSafe(h,a) || !SGTacticalTailwindSafe(h)
++        || !SG253Attack(a,f,attack) || GetMoveAdditionalEffectCount(attack)
++        || SGTacticalRecoveryEarly(h,a,help,attack)
++        || SGTacticalEffectiveSpeed(h)<=SGTacticalEffectiveSpeed(f)
++        || SGTacticalEffectiveSpeed(a)>=SGTacticalEffectiveSpeed(f)
++        || SGTacticalEffectiveSpeedWithWind(a,gBattleMons[a].statStages[STAT_SPEED],TRUE)<=SGTacticalEffectiveSpeed(f)) return FALSE;
++    for (u32 b=0;b<4;b++)
++    {
++        if (!IsBattlerAlive(b)) continue;
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
++            || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
++            || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
++            || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.transformed
++            || gBattleMons[b].volatiles.imprison || gBattleMons[b].volatiles.multipleTurns
++            || gBattleMons[b].volatiles.rechargeTimer || gBattleMons[b].volatiles.semiInvulnerable!=STATE_NONE
++            || gBattleMons[b].volatiles.disabledMove || gBattleMons[b].volatiles.encoreTimer
++            || gBattleMons[b].volatiles.tauntTimer || gBattleMons[b].volatiles.torment
++            || gBattleMons[b].volatiles.throatChopTimer || SGTacticalPendingDamage(b)
++            || SGTacticalResidualCost(b) || gBattleStruct->battlerState[b].isFirstTurn==2
++            || (SGTacticalTrait(b,ABILITY_PLUS) && SGTacticalTrait(b^2,ABILITY_PLUS))) return FALSE;
++        for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
++        for (u32 j=0;j<NUM_BATTLE_STATS;j++) if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE) return FALSE;
++    }
++    u32 hp=gBattleMons[f].hp,l,u;
++    if (!hp || hp!=SGTacticalFocusHP(f) || !SG273AttackRange(a,f,attack,&l,&u)
++        || l<hp || SG132AdditionalBlock(f,attack)
++        || SG274DirectAlternative(h,f) || SG274DirectAlternative(a,f)) return FALSE;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalMovePPAvailable(b,j)) continue;
++        enum Move m=gBattleMons[b].moves[j];bool32 known=FALSE;
++        for (u32 t=0;t<4;t++) if (IsBattlerAlive(t))
++        {
++            struct SG273Action act;
++            if (SG284Read(b,m,t,&act)) known=TRUE;
++        }
++        if (!known) return FALSE;
++    }
++    /* Respect the earlier weighted joint-attack planner even if it did
++     * not jump directly to the return label. */
++    for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (SGTacticalMovePPAvailable(0,i) && SGTacticalMovePPAvailable(2,j)
++            && SG145PairRescue(f,gBattleMons[0].moves[i],gBattleMons[2].moves[j])) return FALSE;
++    bool32 known=FALSE,rescue=FALSE;enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++    {
++        enum Move m=gBattleMons[f].moves[j];known=TRUE;
++        if (GetMoveEffect(m)!=EFFECT_HIT || GetMoveTarget(m)!=TARGET_SELECTED
++            || GetBattlerMoveTargetType(f,m)!=TARGET_SELECTED || GetMovePriority(m)!=0
++            || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m) || MoveIgnoresTargetAbility(m)
++            || !SG133StableActiveType(f,m) || IsZMove(m) || IsMaxMove(m)
++            || SGTacticalRecoveryEarly(h,f,help,m) || !SGTacticalRecoveryEarly(a,f,attack,m)) return FALSE;
++        for (u32 v=0;v<4;v+=2)
++        {
++            enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++            u32 own=gBattleMons[v].hp,pw=SGTacticalMovePower(f,v,m);
++            struct SGTacticalThreat t=SGTacticalReadThreat(f,v);
++            u32 hit=max(t.physical,t.special),full=SGTacticalPressure(v,vt);
++            if (!own || !t.known || full>=65535 || full!=hit || !pw || pw!=GetMovePower(m)
++                || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return FALSE;
++            u32 minHit=min(SGTacticalDamageRange(f,v,m,ft,vt).low,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).low);
++            if (!SG132AdditionalBlock(v,m) && !SGTacticalRedirectRisk(f,v,m)
++                && minHit>=own && SG143Accuracy(f,v,m)>=75) rescue=TRUE;
++        }
++    }
++    return known && rescue;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -15754,6 +15910,48 @@
+                 if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
+             }
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
++            if (best) goto sg137_selected;
++            /* Separate admission: adding Tailwind to the modeled options
++             * must not silently enlarge the prior sleep planner's scope. */
++            count[0]=count[1]=0;modeled=TRUE;originalViable=FALSE;
++            for (u32 b=0;b<4;b+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
++            {
++                if (!SGTacticalMovePPAvailable(b,i)) continue;
++                enum Move m=gBattleMons[b].moves[i];bool32 known=FALSE;
++                for (u32 t=0;t<4;t++)
++                {
++                    struct SG273Action a;
++                    if (!SG284Read(b,m,t,&a)) continue;
++                    known=TRUE;
++                    if (a.role!=SG273_ATTACK && a.role!=SG284_WIND) continue;
++                    if (b==battler && ((r->unusableMask&(1u<<i)) || !info->currentPp[i])) continue;
++                    if (b!=battler && prior && (prior->move!=m || prior->target!=t)) continue;
++                    if (count[b/2]>=16) {modeled=FALSE;continue;}
++                    slots[b/2][count[b/2]]=i;opts[b/2][count[b/2]++]=a;
++                }
++                if (!known) modeled=FALSE;
++            }
++            if (modeled) for (u32 i=0;i<count[0];i++) for (u32 j=0;j<count[1];j++)
++            {
++                struct SG273Action pair[2]={opts[0][i],opts[1][j]};u32 score=SG284Pair(pair);
++                u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
++                if (score && ms==os && mt==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
++            }
++            if (originalViable) {bestSlot=os;bestTarget=ot;}
++        }
++    }
++    if (!screenFound && (forecast || prior) && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
++    {
++        enum BattlerId f=IsBattlerAlive(1)?1:3;
++        for (u32 h=0;h<4;h+=2) for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            enum Move help=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++            u8 mine=battler==h?i:j;
++            if (help!=MOVE_TAILWIND || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
++                || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=(battler==h?f:h)))) continue;
++            if (SG284LateWind(h,f,attack)) {bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected;}
+         }
+     }
+ sg137_selected:;
