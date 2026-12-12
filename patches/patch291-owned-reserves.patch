@@ -1,0 +1,32 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15154,7 +15154,8 @@
+ {
+     if (!gBattleTurnCounter || !(f&1) || !IsBattlerAlive(f) || !IsBattlerAlive(0) || !IsBattlerAlive(2)
+         || IsBattlerAlive(f^2) || gBattleMons[f^2].hp || gBattlersCount!=4 || gAbsentBattlerFlags!=(1u<<(f^2))
+-        || !SGDoubleScope(0) || !SGDoubleScope(2) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || !SGDoubleScope(0) || !SGDoubleScope(2) || CountUsablePartyMons(1)
++        || gChosenActionByBattler[0]==B_ACTION_SWITCH || gChosenActionByBattler[2]==B_ACTION_SWITCH
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3)
+         return FALSE;
+@@ -16478,7 +16479,9 @@
+         bool32 hasDrop=FALSE;
+         for (u32 h=0;h<4;h+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
+             if (SGTacticalMovePPAvailable(h,i) && SG286DropSteps(gBattleMons[h].moves[i])) hasDrop=TRUE;
+-        if (hasDrop && !CountUsablePartyMons(0) && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)
++        /* Patch291: an unused owned bench does not invalidate a certified active
++         * pair. Native switch selection precedes this fallback; never override it. */
++        if (hasDrop && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)
+         {
+             bool32 opening=SGDoubleLiveMask()==15 && SG273Scope();
+             u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
+@@ -16505,7 +16508,7 @@
+         bool32 hasDrop=FALSE;int atk,spa;
+         for (u32 h=0;h<4;h+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
+             if (SGTacticalMovePPAvailable(h,i) && SG288DropSteps(gBattleMons[h].moves[i],&atk,&spa)) hasDrop=TRUE;
+-        if (hasDrop && !CountUsablePartyMons(0)
++        if (hasDrop
+             && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)
+         {
+             bool32 opening=SGDoubleLiveMask()==15 && SG273Scope();
