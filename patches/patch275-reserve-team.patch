@@ -1,0 +1,23 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14299,7 +14299,7 @@
+ static bool32 SG273Scope(void)
+ {
+     if (SGDoubleLiveMask()!=15 || gBattlersCount!=4 || gAbsentBattlerFlags
+-        || !SGDoubleScope(0) || !SGDoubleScope(2) || CountUsablePartyMons(0) || CountUsablePartyMons(1)
++        || !SGDoubleScope(0) || !SGDoubleScope(2) || CountUsablePartyMons(1)
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3)
+         return FALSE;
+@@ -15354,7 +15354,10 @@
+         /* Compare all legal modeled moves and targets across both roles.
+          * Retain every earlier admitted rescue; use the actual prior
+          * native partner move/target receipt for the second selection. */
+-        if (SG273Scope())
++        /* Patch275: an unused owned reserve does not invalidate an active pair.
++         * Do not compete with an already selected native switch. */
++        if (SG273Scope() && (!CountUsablePartyMons(0)
++            || (gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)))
+         {
+             u32 pairBest=0;
+             u8 originalSlot=bestSlot, originalTarget=bestTarget;
