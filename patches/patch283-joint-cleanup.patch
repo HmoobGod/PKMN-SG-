@@ -1,0 +1,76 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14807,6 +14807,59 @@
+     return rescue?1000000+minMargin*100+sumMargin+1:0;
+ }
+ 
++/* Patch283: current-turn sleep plus independent full-HP joint cleanup. */
++static u32 SG283Pair(const struct SG273Action acts[2])
++{
++    enum BattlerId h=acts[0].role==SG282_SLEEP?0:2,a=h^2;
++    const struct SG273Action *s=&acts[h/2],*d=&acts[a/2];
++    if (s->role!=SG282_SLEEP || d->role!=SG273_ATTACK || s->target==(d->target)
++        || d->low<gBattleMons[d->target].hp || SG132AdditionalBlock(d->target,d->move)
++        || !SG274BeforeFoe(a,d->target,d->move) || SG274SplitDirect(h)) return 0;
++    /* Both teammates must independently reach the target before its action.
++     * Neither ordinary upper roll can solo KO. No future sleep or chip credit. */
++    u32 low[2]={0}, hpTarget=gBattleMons[s->target].hp;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[b].moves[j];u32 l,u;
++        if (SGTacticalMovePPAvailable(b,j) && gBattleMons[b].pp[j]>(m==acts[b/2].move)
++            && SG273AttackRange(b,s->target,m,&l,&u) && !SG132AdditionalBlock(s->target,m)
++            && SG274BeforeFoe(b,s->target,m))
++        {
++            if (l>=hpTarget) return 0;
++            if (u<hpTarget) low[b/2]=max(low[b/2],l);
++        }
++    }
++    if (!low[0] || !low[1] || low[0]+low[1]<hpTarget) return 0;
++    /* The native sleep duration is at least two counter ticks; with the
++     * inspected clean traits it denies only the immediately pending action.
++     * The two finishing attacks are feasible later choices, not stored plans. */
++    bool32 rescue=FALSE;u32 minMargin=1000,sumMargin=0;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 raw=0,hp=gBattleMons[v].hp,mhp=gBattleMons[v].maxHP;
++        for (u32 f=1;f<4;f+=2)
++        {
++            enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++            struct SGTacticalThreat t=SGTacticalReadThreat(f,v);if (!t.known) return 0;
++            u32 ordinary=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++            {
++                enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++                if (!pw || SGTacticalMovePower(f,v,m)!=pw || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return 0;
++                u32 hi=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).high);
++                ordinary=max(ordinary,hi);
++                if (f==s->target && !SG132AdditionalBlock(v,m) && !SGTacticalRedirectRisk(f,v,m)
++                    && SG143Accuracy(f,v,m)>=75 && min(SGTacticalDamageRange(f,v,m,ft,vt).low,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).low)>=hp) rescue=TRUE;
++            }
++            raw+=ordinary;
++        }
++        if (!hp || !mhp || SGTacticalPressure(v,vt)>raw) return 0;
++        u32 margin=hp*1000/mhp;minMargin=min(minMargin,margin);sumMargin+=margin;
++    }
++    return rescue?1000000+minMargin*100+sumMargin+1:0;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -15692,6 +15745,13 @@
+                 u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
+                 if (score && ms==os && mt==ot) originalViable=TRUE;
+                 if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
++            }
++            if (modeled && !best) for (u32 i=0;i<count[0];i++) for (u32 j=0;j<count[1];j++)
++            {
++                struct SG273Action pair[2]={opts[0][i],opts[1][j]};u32 score=SG283Pair(pair);
++                u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
++                if (score && ms==os && mt==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
+             }
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
+         }
