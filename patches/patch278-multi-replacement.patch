@@ -1,0 +1,54 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -28580,13 +28580,13 @@
+  * a guarantee against an unseen threat. Replan from the next live receipt.
+  * Require distinct reliable ordinary own answers with spare PP; no future
+  * KO, targeting, immunity, or healing credit is taken for the unseen foe. */
+-static bool32 SG277FlexibleAnswers(struct Pokemon *mon,enum BattlerId actor)
++static bool32 SG277FlexibleAnswers(struct Pokemon *mon,enum BattlerId actor,u32 requiredPP)
+ {
+     enum Type first=TYPE_NONE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++)
+     {
+         enum Move m=mon?GetMonData(mon,MON_DATA_MOVE1+j):gBattleMons[actor].moves[j];
+-        if (mon?GetMonData(mon,MON_DATA_PP1+j)<3:(!SGTacticalMovePPAvailable(actor,j)||!SG253Legal(actor,m)||gBattleMons[actor].pp[j]<3)) continue;
++        if (mon?GetMonData(mon,MON_DATA_PP1+j)<requiredPP:(!SGTacticalMovePPAvailable(actor,j)||!SG253Legal(actor,m)||gBattleMons[actor].pp[j]<requiredPP)) continue;
+         if (!SG129Plain(m) || GetMovePriority(m) || MoveMakesContact(m) || GetMoveAdditionalEffectCount(m)
+             || MoveIgnoresTargetAbility(m) || IsSoundMove(m) || IsZMove(m) || IsMaxMove(m)
+             || (GetMoveAccuracy(m) && GetMoveAccuracy(m)!=100)
+@@ -28611,9 +28611,13 @@
+         || !CanBattlerEscape(actor)
+         || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
+     u32 enemyReserves=CountUsablePartyMons(1);
+-    if (enemyReserves>1 || !SG273ScopeEx(enemyReserves!=0)) return PARTY_SIZE;
++    /* Patch278: budget independently for up to two unseen replacements.
++     * Retain the full-HP admission and all previous safety gates. The
++     * visible pressure budget and additional health margin remain a
++     * precaution, not a bound on unrevealed moves or damage. */
++    if (enemyReserves>2 || !SG273ScopeEx(enemyReserves!=0)) return PARTY_SIZE;
+     if (enemyReserves && (gBattleMons[1].hp!=gBattleMons[1].maxHP
+-        || gBattleMons[3].hp!=gBattleMons[3].maxHP || !SG277FlexibleAnswers(NULL,ally))) return PARTY_SIZE;
++        || gBattleMons[3].hp!=gBattleMons[3].maxHP || !SG277FlexibleAnswers(NULL,ally,2+enemyReserves))) return PARTY_SIZE;
+     bool32 havePrior=SGDoubleTacticalPlan(actor,r,&prior);
+     enum Type own[3],at[3];GetBattlerTypes(actor,FALSE,own);GetBattlerTypes(ally,FALSE,at);
+     u32 lethal=0,allyCost=0;
+@@ -28640,7 +28644,7 @@
+         allyCost+=peak;
+     }
+     if (!lethal || 2*allyCost>=gBattleMons[ally].hp || SGTacticalPressure(ally,at)>allyCost) return PARTY_SIZE;
+-    if (enemyReserves && 3*allyCost+(gBattleMons[ally].maxHP+3)/4>=gBattleMons[ally].hp) return PARTY_SIZE;
++    if (enemyReserves && (2+enemyReserves)*allyCost+enemyReserves*((gBattleMons[ally].maxHP+3)/4)>=gBattleMons[ally].hp) return PARTY_SIZE;
+     struct SG273Action opts[2][16];u32 count[2]={0},allyAnswer=0;
+     for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(b,j))
+     {
+@@ -28694,8 +28698,8 @@
+         u32 budget=2*cost;
+         if (enemyReserves)
+         {
+-            budget=3*cost+(GetMonData(mon,MON_DATA_MAX_HP)+3)/4;
+-            if (entry+budget>=hp || !SG277FlexibleAnswers(mon,actor)) continue;
++            budget=(2+enemyReserves)*cost+enemyReserves*((GetMonData(mon,MON_DATA_MAX_HP)+3)/4);
++            if (entry+budget>=hp || !SG277FlexibleAnswers(mon,actor,2+enemyReserves)) continue;
+         }
+         u32 margin=hp-entry-budget;
+         if (best==PARTY_SIZE || margin>bestMargin) {best=slot;bestMargin=margin;}
