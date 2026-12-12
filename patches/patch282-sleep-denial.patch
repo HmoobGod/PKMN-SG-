@@ -1,0 +1,135 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14729,6 +14729,84 @@
+ }
+ 
+ 
++/* Patch282: use a reliable sleep action to deny one visible foe for this
++ * turn, with a distinct timely attack on the other. Never credit sleep
++ * on subsequent turns. This first admission is for no opposing bench;
++ * the next-turn cleanup must be an independent full-HP solo KO. */
++enum { SG282_SLEEP=7 };
++static bool32 SG282Sleep(enum BattlerId b, enum BattlerId f, enum Move m)
++{
++    if (!(f&1) || m<=MOVE_NONE || m>=MOVES_COUNT || !SG253Legal(b,m)
++        || GetMoveEffect(m)!=EFFECT_NON_VOLATILE_STATUS || !IsBattleMoveStatus(m)
++        || GetMoveNonVolatileStatus(m)!=MOVE_EFFECT_SLEEP || GetMovePriority(m)!=0
++        || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(b,m)!=TARGET_SELECTED
++        || GetMoveAdditionalEffectCount(m) || GetMoveAccuracy(m)!=100
++        || SG143Accuracy(b,f,m)!=100 || SGTacticalAccuracy(b,f,m)!=100
++        || !SGTacticalReachable(b,f,m) || !SG274BeforeFoe(b,f,m)
++        || IsSleepClauseActiveForSide(GetBattlerSide(f))
++        || SGTacticalTrait(f,ABILITY_INSOMNIA) || SGTacticalTrait(f,ABILITY_VITAL_SPIRIT)
++        || SGTacticalTrait(f,ABILITY_EARLY_BIRD) || SGTacticalTrait(f,ABILITY_COMATOSE)
++        || SGTacticalTrait(f,ABILITY_HAUNTED) || SGTacticalTrait(f,ABILITY_PURIFYING_SALT)
++        || SGTacticalSideTrait(f,ABILITY_SWEET_VEIL) || SGTacticalSideTrait(f,ABILITY_FLOWER_VEIL)) return FALSE;
++    enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++    if (SGTacticalStatusBlocked(f,m,ft) || SGTacticalRedirectRisk(b,f,m)
++        || SG132AdditionalBlock(f,m) || SGTacticalTypeModifier(GetMoveType(m),ft)==0) return FALSE;
++    for (u32 k=0;k<4;k++) if (gBattleMons[k].volatiles.uproarTurns) return FALSE;
++    return TRUE;
++}
++static bool32 SG282Read(enum BattlerId b, enum Move m, enum BattlerId t, struct SG273Action *a)
++{
++    if (SG273ActionRead(b,m,t,a,TRUE)) return TRUE;
++    if (!SG282Sleep(b,t,m)) return FALSE;
++    *a=(struct SG273Action){.move=m,.target=t,.role=SG282_SLEEP};return TRUE;
++}
++static u32 SG282Pair(const struct SG273Action acts[2])
++{
++    enum BattlerId h=acts[0].role==SG282_SLEEP?0:2,a=h^2;
++    const struct SG273Action *s=&acts[h/2],*d=&acts[a/2];
++    if (s->role!=SG282_SLEEP || d->role!=SG273_ATTACK || s->target==(d->target)
++        || d->low<gBattleMons[d->target].hp || SG132AdditionalBlock(d->target,d->move)
++        || !SG274BeforeFoe(a,d->target,d->move) || SG274SplitDirect(h)) return 0;
++    bool32 cleanup=FALSE;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[b].moves[j];u32 low,high;
++        if (SGTacticalMovePPAvailable(b,j) && gBattleMons[b].pp[j]>(m==acts[b/2].move)
++            && SG273AttackRange(b,s->target,m,&low,&high)
++            && !SG132AdditionalBlock(s->target,m) && low>=gBattleMons[s->target].hp
++            && SG274BeforeFoe(b,s->target,m)) cleanup=TRUE;
++    }
++    if (!cleanup) return 0;
++    /* The native sleep duration is at least two counter ticks; with the
++     * inspected clean traits it denies only the immediately pending action.
++     * The finishing attack is a feasible later choice, not a stored plan. */
++    bool32 rescue=FALSE;u32 minMargin=1000,sumMargin=0;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 raw=0,hp=gBattleMons[v].hp,mhp=gBattleMons[v].maxHP;
++        for (u32 f=1;f<4;f+=2)
++        {
++            enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++            struct SGTacticalThreat t=SGTacticalReadThreat(f,v);if (!t.known) return 0;
++            u32 ordinary=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++            {
++                enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++                if (!pw || SGTacticalMovePower(f,v,m)!=pw || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return 0;
++                u32 hi=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).high);
++                ordinary=max(ordinary,hi);
++                if (f==s->target && !SG132AdditionalBlock(v,m) && !SGTacticalRedirectRisk(f,v,m)
++                    && SG143Accuracy(f,v,m)>=75 && min(SGTacticalDamageRange(f,v,m,ft,vt).low,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).low)>=hp) rescue=TRUE;
++            }
++            raw+=ordinary;
++        }
++        if (!hp || !mhp || SGTacticalPressure(v,vt)>raw) return 0;
++        u32 margin=hp*1000/mhp;minMargin=min(minMargin,margin);sumMargin+=margin;
++    }
++    return rescue?1000000+minMargin*100+sumMargin+1:0;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -15537,6 +15615,7 @@
+                         }
+                 }
+             if (originalViable) {bestSlot=originalSlot;bestTarget=originalTarget;}
++            if (pairBest) goto sg137_selected;
+         }
+         /* Retain any original selection participating in a viable pair.
+          * Revalidate the actual partner receipt on the second choice. */
+@@ -15580,6 +15659,39 @@
+                 u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
+                 if (score && ms==os && mt==ot) originalViable=TRUE;
+                 if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
++            }
++            if (originalViable) {bestSlot=os;bestTarget=ot;}
++            if (best) goto sg137_selected;
++        }
++        if (!reserves && SG273Scope()
++            && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)
++        {
++            struct SG273Action opts[2][16];u8 slots[2][16];u32 count[2]={0};
++            bool32 modeled=TRUE;u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
++            for (u32 b=0;b<4;b+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
++            {
++                if (!SGTacticalMovePPAvailable(b,i)) continue;
++                enum Move m=gBattleMons[b].moves[i];bool32 known=FALSE;
++                for (u32 t=0;t<4;t++)
++                {
++                    struct SG273Action a;
++                    if (!SG282Read(b,m,t,&a)) continue;
++                    known=TRUE;
++                    if (a.role!=SG273_ATTACK && a.role!=SG282_SLEEP) continue;
++                    if (a.role==SG273_ATTACK && gBattleMons[b].pp[i]<2) continue;
++                    if (b==battler && ((r->unusableMask&(1u<<i)) || !info->currentPp[i])) continue;
++                    if (b!=battler && prior && (prior->move!=m || prior->target!=t)) continue;
++                    if (count[b/2]>=16) {modeled=FALSE;continue;}
++                    slots[b/2][count[b/2]]=i;opts[b/2][count[b/2]++]=a;
++                }
++                if (!known) modeled=FALSE;
++            }
++            if (modeled) for (u32 i=0;i<count[0];i++) for (u32 j=0;j<count[1];j++)
++            {
++                struct SG273Action pair[2]={opts[0][i],opts[1][j]};u32 score=SG282Pair(pair);
++                u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
++                if (score && ms==os && mt==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
+             }
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
+         }
