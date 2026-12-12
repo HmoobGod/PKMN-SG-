@@ -1,0 +1,157 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -28540,6 +28540,136 @@
+     }
+     return best;
+ }
++/* Independent reserve certificate, evaluated only after native legacy selector.
++ * Retain active rescue and timely direct alternatives; no future target credit. */
++static bool32 SG276ReserveKnown(struct Pokemon *mon, enum BattlerId actor)
++{
++    if (!SG247KnownTrait(actor,GetMonAbility(mon))) return FALSE;
++    u32 sp=GetMonData(mon,MON_DATA_SPECIES),lv=GetMonData(mon,MON_DATA_LEVEL);
++    for (u32 i=1;i<=MAX_MON_INNATES;i++)
++        if (IsInnateUnlockedByLevel(i,lv) && !SG247KnownTrait(actor,GetSpeciesInnate(sp,i))) return FALSE;
++    return !MonHasTrait(mon,ABILITY_LIGHTNING_ROD) && !MonHasTrait(mon,ABILITY_STORM_DRAIN)
++        && !MonHasTrait(mon,ABILITY_ELECTROMORPHOSIS) && !MonHasTrait(mon,ABILITY_SMOULDERING) && !MonHasTrait(mon,ABILITY_PLUS);
++}
++static u32 SG276Pressure(struct Pokemon *mon,const enum Type types[3],enum BattlerId f)
++{
++    u32 peak=0;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++    {
++        enum Move m=gBattleMons[f].moves[j];enum Type t=GetMoveType(m);
++        bool32 phys=IsBattleMovePhysical(m);
++        u32 def=GetMonData(mon,phys?MON_DATA_DEF:MON_DATA_SPDEF);
++        u32 atk=SGTacticalEnemyAttack(f,phys,SGTacticalStat(f,phys?STAT_ATK:STAT_SPATK));
++        u32 pw=SGTacticalEnemyPower(f,m,t,GetMovePower(m));
++        if (!def || !atk || !pw) return 65535;
++        uq4_12_t mod=SGTacticalTypeModifier(t,types);
++        u32 d=4*min(CalculateBaseDamage(pw,atk,gBattleMons[f].level,def),65535);
++        if (SGTacticalTrait(f,ABILITY_TINTED_LENS) && mod<UQ_4_12(1.0)) d*=2;
++        if (SGTacticalTrait(f,ABILITY_STRONG_JAW) && IsBitingMove(m)) d=(3*d+1)/2;
++        if (SGTacticalTrait(f,ABILITY_ADAPTABILITY)) d=(4*d+2)/3;
++        if (SGTacticalTrait(f,ABILITY_STAKEOUT)) d*=2;
++        if (d>65535) return 65535;
++        peak=max(peak,min(65535,uq4_12_multiply_by_int_half_down(mod,d)+2));
++    }
++    return peak;
++}
++static u32 SG276CertifiedReserve(enum BattlerId actor)
++{
++    enum BattlerId ally=actor^2;
++    const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor),*ar=SGDoubleReceiptFor(ally);
++    struct SGTacticalPlan prior;
++    if (!r || !ar || !SGDoubleSameContext(actor,r)
++        || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
++        || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&prior))
++        || gChosenActionByBattler[ally]==B_ACTION_SWITCH || !CountUsablePartyMons(0)
++        || !CanBattlerEscape(actor) || !SG273Scope()
++        || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
++    bool32 havePrior=SGDoubleTacticalPlan(actor,r,&prior);
++    enum Type own[3],at[3];GetBattlerTypes(actor,FALSE,own);GetBattlerTypes(ally,FALSE,at);
++    u32 lethal=0,allyCost=0;
++    for (u32 f=1;f<4;f+=2)
++    {
++        if (SGTacticalTrait(f,ABILITY_SHADOW_TAG) || SGTacticalTrait(f,ABILITY_ARENA_TRAP)
++            || SGTacticalTrait(f,ABILITY_MAGNET_PULL) || SGTacticalTrait(f,ABILITY_PRESSURE)
++            || SGTacticalTrait(f,ABILITY_ELECTROMORPHOSIS)) return PARTY_SIZE;
++        enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++        struct SGTacticalThreat t=SGTacticalReadThreat(f,ally);if (!t.known) return PARTY_SIZE;
++        u32 peak=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++        {
++            enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++            if (!pw || SGTacticalMovePower(f,actor,m)!=pw || SGTacticalMovePower(f,ally,m)!=pw
++                || SG143Accuracy(f,actor,m)!=100 || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return PARTY_SIZE;
++            if (!SG132AdditionalBlock(actor,m) && !SGTacticalRedirectRisk(f,actor,m)
++                && min(SGTacticalDamageRange(f,actor,m,ft,own).low,
++                SG143DamageRollsMode(f,actor,m,ft,own,pw,0,NULL,FALSE,FALSE).low)>=gBattleMons[actor].hp) lethal|=1u<<f;
++            u32 hi=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(f,ally,m,ft,at,pw,0,NULL,FALSE,FALSE).high);
++            peak=max(peak,max(SG143DamageRollsMode(f,ally,m,ft,at,pw,0,NULL,TRUE,FALSE).high,
++                uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),hi)+1));
++        }
++        allyCost+=peak;
++    }
++    if (!lethal || 2*allyCost>=gBattleMons[ally].hp || SGTacticalPressure(ally,at)>allyCost) return PARTY_SIZE;
++    struct SG273Action opts[2][16];u32 count[2]={0},allyAnswer=0;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(b,j))
++    {
++        enum Move m=gBattleMons[b].moves[j];bool32 modeled=FALSE;
++        for (u32 t=0;t<4;t++)
++        {
++            struct SG273Action a;
++            if (!SG273ActionRead(b,m,t,&a,TRUE)) continue;
++            modeled=TRUE;if (count[b/2]>=16) return PARTY_SIZE;
++            opts[b/2][count[b/2]++]=a;
++            if (b==ally && a.role==SG273_ATTACK && a.low>=gBattleMons[t].hp && gBattleMons[b].pp[j]>=2
++                && (!havePrior || (prior.move==m && prior.target==t))) allyAnswer|=1u<<t;
++        }
++        if (!modeled) return PARTY_SIZE;
++    }
++    if (!count[0] || !count[1] || !allyAnswer || SG274SplitDirect(actor)) return PARTY_SIZE;
++    for (u32 f=1;f<4;f+=2) if ((lethal&(1u<<f)) && SG274DirectAlternative(actor,f)) return PARTY_SIZE;
++    for (u32 i=0;i<count[0];i++) for (u32 j=0;j<count[1];j++)
++    {
++        struct SG273Action a[2]={opts[0][i],opts[1][j]};
++        if (SG273Pair(a,FALSE) || SG273Pair(a,TRUE)) return PARTY_SIZE;
++        if (a[0].role==SG273_ATTACK && a[1].role==SG273_ATTACK && a[0].target==a[1].target
++            && (lethal&(1u<<a[0].target)) && a[0].high<gBattleMons[a[0].target].hp
++            && a[1].high<gBattleMons[a[0].target].hp && a[0].high+a[1].high>=gBattleMons[a[0].target].hp
++            && SG274BeforeFoe(0,a[0].target,a[0].move) && SG274BeforeFoe(2,a[1].target,a[1].move)) return PARTY_SIZE;
++    }
++    u32 best=PARTY_SIZE,bestMargin=0;
++    for (u32 slot=0;slot<PARTY_SIZE;slot++)
++    {
++        if (slot==gBattlerPartyIndexes[0] || slot==gBattlerPartyIndexes[2]) continue;
++        struct Pokemon *mon=&gPlayerParty[slot];u32 sp=GetMonData(mon,MON_DATA_SPECIES),hp=GetMonData(mon,MON_DATA_HP);
++        if (!sp || sp>=NUM_SPECIES || !hp || GetMonData(mon,MON_DATA_IS_EGG)
++            || GetMonData(mon,MON_DATA_STATUS) || GetMonData(mon,MON_DATA_HELD_ITEM)
++            || GetMonData(mon,MON_DATA_HELD_ITEM_TWO) || !SG276ReserveKnown(mon,actor)) continue;
++        enum Type types[3]={GetSpeciesType(sp,0),GetSpeciesType(sp,1),TYPE_MYSTERY};u32 entry=0,cost=0,answer=0;
++        if (!SG135EntryCost(mon,types,&entry)) continue;
++        for (u32 f=1;f<4;f+=2)
++        {
++            cost+=SG276Pressure(mon,types,f);
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (GetMonData(mon,MON_DATA_PP1+j)>=2)
++            {
++                enum Move m=GetMonData(mon,MON_DATA_MOVE1+j);
++                if (SG129Plain(m) && GetMovePriority(m)==0 && !MoveMakesContact(m)
++                    && !GetMoveAdditionalEffectCount(m) && !MoveIgnoresTargetAbility(m)
++                    && !IsSoundMove(m) && !IsZMove(m) && !IsMaxMove(m)
++                    && SG133StableReserveType(mon,m) && (!GetMoveAccuracy(m) || GetMoveAccuracy(m)==100)
++                    && SG131ReserveHit(mon,types,f,m)>=gBattleMons[f].hp) answer|=1u<<f;
++            }
++        }
++        if (entry+2*cost>=hp || !((answer&2 && allyAnswer&8) || (answer&8 && allyAnswer&2))) continue;
++        u32 margin=hp-entry-2*cost;
++        if (best==PARTY_SIZE || margin>bestMargin) {best=slot;bestMargin=margin;}
++    }
++    return best;
++}
++static u32 SG276Reserve(enum BattlerId b)
++{
++    u32 slot=SG129Reserve(b);return slot<PARTY_SIZE?slot:SG276CertifiedReserve(b);
++}
++
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
+  * but unlocked species innate slots use a separate path. Only extend
+  * the blocked-partner preference when the absorbed move is certain even
+@@ -28655,7 +28785,7 @@
+     struct SGDoubleReceipt *r = SGDoubleReceiptFor(battler);
+     if (r && r->phase == SG_RECEIPT_FIGHT && SGDoubleSameContext(battler, r))
+     {
+-        u32 slot = SG129Reserve(battler);
++        u32 slot = SG276Reserve(battler);
+         if (slot < PARTY_SIZE) { r->phase = SG_RECEIPT_SWITCH; r->payload[0] = slot; return TRUE; }
+     }
+ #endif
+@@ -28671,7 +28801,7 @@
+         && gBattleResources->bufferA[battler][1] == PARTY_ACTION_CHOOSE_MON)
+     {
+         u32 slot = r->payload[0];
+-        if (slot < PARTY_SIZE && slot != gBattleResources->bufferA[battler][2] && slot == SG129Reserve(battler))
++        if (slot < PARTY_SIZE && slot != gBattleResources->bufferA[battler][2] && slot == SG276Reserve(battler))
+         {
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED
+             SGDoubleNoticeRecord(battler, r, MOVE_NONE, slot);
