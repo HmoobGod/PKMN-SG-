@@ -1,0 +1,13 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15405,7 +15405,9 @@
+     bool32 spread=GetMoveTarget(m)==TARGET_BOTH;
+     /* Actual two-foe spread factor from native-derived range model. */
+     if (!spread || SGDoubleLiveMask()!=15 || gAbsentBattlerFlags || gBattlersCount!=4
+-        || !(f&1) || MoveMakesContact(m)) return FALSE;
++        || !(f&1)) return FALSE;
++    /* Patch292: both hit targets must separately pass the existing clean
++     * contact model. A reactive target disqualifies the entire pair. */
+     if (!SG288DropSteps(m,atk,spa) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=(spread?TARGET_BOTH:TARGET_SELECTED)
+         || !SG133StableActiveType(h,m) || !SGTacticalReachable(h,f,m) || SGTacticalRedirectRisk(h,f,m)
+         || SG143Accuracy(h,f,m)!=100 || SGTacticalAccuracy(h,f,m)!=100 || SGTacticalTrait(h,ABILITY_SHEER_FORCE)
