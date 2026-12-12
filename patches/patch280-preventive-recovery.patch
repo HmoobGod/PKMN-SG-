@@ -1,0 +1,118 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14576,6 +14576,71 @@
+     return kills*1000000+minLeft*100+totalLeft+1;
+ }
+ 
++/* Patch280: preventive active pair with an unseen opposing bench. Charge
++ * two full rounds of remaining visible critical-upper pressure and a
++ * per-replacement precaution. Never read unseen details or credit chip. */
++static u32 SG280Pair(const struct SG273Action acts[2], u32 reserves)
++{
++    enum BattlerId kill[4]={4,4,4,4}, healer=4;
++    u32 kills=0,late=0,minMargin=1000,sumMargin=0;
++    for (u32 b=0;b<4;b+=2)
++    {
++        const struct SG273Action *a=&acts[b/2];
++        if (a->role==SG273_ATTACK)
++        {
++            if (!SG274BeforeFoe(b,a->target,a->move)) return 0;
++            if (a->low>=gBattleMons[a->target].hp)
++            {
++                if (kill[a->target]!=4) return 0;
++                kill[a->target]=b;kills++;
++            }
++        }
++        else if (a->role==SG273_HEAL && healer==4) healer=b;
++        else return 0;
++    }
++    if (!kills || (healer==4 && acts[0].target==acts[1].target)) return 0;
++    if (healer!=4 && SG274SplitDirect(healer)) return 0;
++    enum BattlerId remain=kill[1]==4?1:3;
++    if (kills==1 && !SG273Cleanup(remain,acts,&late)) return 0;
++    const struct SG273Action *s=healer==4?NULL:&acts[healer/2];
++    bool32 rescue=FALSE;
++    for (u32 v=0;v<4;v+=2)
++    {
++        enum Type vt[3];GetBattlerTypes(v,FALSE,vt);
++        u32 own=gBattleMons[v].hp,maxhp=gBattleMons[v].maxHP,raw=0,full=0,remaining=0,early=0;
++        bool32 healVictim=s && (s->move==MOVE_LIFE_DEW || (SG253SelfHeal(s->move)?v==healer:v==(healer^2)));
++        for (u32 f=1;f<4;f+=2)
++        {
++            enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++            struct SGTacticalThreat t=SGTacticalReadThreat(f,v);if (!t.known) return 0;
++            u32 peak=0,ordinary=0,before=0;
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++            {
++                enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++                if (!pw || SGTacticalMovePower(f,v,m)!=pw || MoveIgnoresTypeIfFlyingAndUngrounded(m)) return 0;
++                u32 hi=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).high);
++                u32 crit=max(SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,TRUE,FALSE).high,uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),hi)+1);
++                ordinary=max(ordinary,hi);peak=max(peak,crit);
++                if (kill[f]==4 && healVictim && SGTacticalRecoveryEarly(healer,f,s->move,m)) before=max(before,crit);
++                if (kill[f]!=4 && !SG132AdditionalBlock(v,m) && !SGTacticalRedirectRisk(f,v,m)
++                    && SG143Accuracy(f,v,m)>=75 && min(SGTacticalDamageRange(f,v,m,ft,vt).low,SG143DamageRollsMode(f,v,m,ft,vt,pw,0,NULL,FALSE,FALSE).low)>=own) rescue=TRUE;
++            }
++            raw+=ordinary;full+=peak;
++            if (kill[f]==4) {remaining+=peak;early+=before;}
++        }
++        if (!own || !maxhp || SGTacticalPressure(v,vt)>raw || early>=own) return 0;
++        u32 after=own;
++        if (healVictim) after=min(maxhp,own+maxhp/(s->move==MOVE_LIFE_DEW?4:2));
++        u32 cost=2*remaining+reserves*((maxhp+3)/4);
++        if (cost>=after) return 0;
++        if (healVictim && raw>=own && after>own) rescue=TRUE;
++        u32 margin=(after-cost)*1000/maxhp;
++        minMargin=min(minMargin,margin);sumMargin+=margin;
++    }
++    if (!rescue) return 0;
++    return kills*1000000+minMargin*100+sumMargin+1;
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -15385,6 +15450,43 @@
+                 }
+             if (originalViable) {bestSlot=originalSlot;bestTarget=originalTarget;}
+         }
++        /* Retain any original selection participating in a viable pair.
++         * Revalidate the actual partner receipt on the second choice. */
++        u32 reserves=CountUsablePartyMons(1);
++        if (reserves && reserves<=2 && SG273ScopeEx(TRUE)
++            && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH)
++        {
++            u32 best=0;u8 os=bestSlot,ot=bestTarget;
++            bool32 originalViable=FALSE,modeled=TRUE;
++            struct SG273Action opts[2][16];u8 slots[2][16];u32 count[2]={0};
++            for (u32 b=0;b<4;b+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
++            {
++                if (!SGTacticalMovePPAvailable(b,i)) continue;
++                enum Move m=gBattleMons[b].moves[i];bool32 known=FALSE;
++                for (u32 t=0;t<4;t++)
++                {
++                    struct SG273Action a;
++                    if (!SG273ActionRead(b,m,t,&a,TRUE)) continue;
++                    known=TRUE;
++                    if (a.role!=SG273_ATTACK && a.role!=SG273_HEAL) continue;
++                    if (a.role==SG273_ATTACK && gBattleMons[b].pp[i]<2+reserves) continue;
++                    if (b==battler && ((r->unusableMask&(1u<<i)) || !info->currentPp[i])) continue;
++                    if (b!=battler && prior && (prior->move!=m || prior->target!=t)) continue;
++                    if (count[b/2]>=16) {modeled=FALSE;continue;}
++                    slots[b/2][count[b/2]]=i;opts[b/2][count[b/2]++]=a;
++                }
++                if (!known) modeled=FALSE;
++            }
++            if (modeled) for (u32 i=0;i<count[0];i++) for (u32 j=0;j<count[1];j++)
++            {
++                struct SG273Action pair[2]={opts[0][i],opts[1][j]};
++                u32 score=SG280Pair(pair,reserves);
++                u8 ms=slots[battler/2][battler==0?i:j],mt=pair[battler/2].target;
++                if (score && ms==os && mt==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=ms;bestTarget=mt;}
++            }
++            if (originalViable) {bestSlot=os;bestTarget=ot;}
++        }
+     }
+ sg137_selected:;
+ #endif
