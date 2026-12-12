@@ -1,0 +1,41 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15022,7 +15022,7 @@
+ static u32 SG286DropSteps(enum Move m)
+ {
+     if (m<=MOVE_NONE || m>=MOVES_COUNT || IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT
+-        || GetMoveTarget(m)!=TARGET_SELECTED || GetMovePriority(m)!=0 || MoveMakesContact(m)
++        || GetMoveTarget(m)!=TARGET_SELECTED || GetMovePriority(m)!=0
+         || GetMoveStrikeCount(m)>1 || GetMoveAdditionalEffectCount(m)!=1 || MoveIgnoresTargetAbility(m)) return 0;
+     const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,0);
+     if (e->self || e->onlyIfTargetRaisedStats || e->onChargeTurnOnly || e->preAttackEffect || e->chance!=100) return 0;
+@@ -15030,9 +15030,28 @@
+     if (e->moveEffect==MOVE_EFFECT_SPD_MINUS_2) return 2;
+     return 0;
+ }
++/* Patch287: contact support is admitted only in the inspected clean trait
++ * scope, and no contact-triggered status, damage or ability change may
++ * invalidate the subsequent native speed order. No long-reach assumption. */
++static bool32 SG287ContactSafe(enum BattlerId h, enum BattlerId f, enum Move m)
++{
++    if (!MoveMakesContact(m)) return TRUE;
++    if (!SG247Known(h) || !SG247Known(f)) return FALSE;
++    for (u32 j=0;j<MAX_MON_ITEMS;j++)
++        if (gBattleMons[h].items[j]!=ITEM_NONE || gBattleMons[f].items[j]!=ITEM_NONE) return FALSE;
++    if (SGTacticalTrait(h,ABILITY_POISON_TOUCH) || SGTacticalTrait(h,ABILITY_TOXIC_CHAIN)
++        || SGTacticalTrait(f,ABILITY_STATIC) || SGTacticalTrait(f,ABILITY_FLAME_BODY)
++        || SGTacticalTrait(f,ABILITY_EFFECT_SPORE) || SGTacticalTrait(f,ABILITY_POISON_POINT)
++        || SGTacticalTrait(f,ABILITY_CUTE_CHARM) || SGTacticalTrait(f,ABILITY_MUMMY)
++        || SGTacticalTrait(f,ABILITY_WANDERING_SPIRIT) || SGTacticalTrait(f,ABILITY_GOOEY)
++        || SGTacticalTrait(f,ABILITY_TANGLING_HAIR) || SGTacticalTrait(f,ABILITY_PERISH_BODY)
++        || SGTacticalTrait(f,ABILITY_PICKPOCKET) || SGTacticalTrait(f,ABILITY_ROUGH_SKIN)
++        || SGTacticalTrait(f,ABILITY_IRON_BARBS)) return FALSE;
++    return TRUE;
++}
+ static bool32 SG286DropRange(enum BattlerId h,enum BattlerId f,enum Move m,u32 *upper)
+ {
+-    if (!SG286DropSteps(m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED
++    if (!SG286DropSteps(m) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED
+         || !SG133StableActiveType(h,m) || !SGTacticalReachable(h,f,m) || SGTacticalRedirectRisk(h,f,m)
+         || SG143Accuracy(h,f,m)!=100 || SGTacticalAccuracy(h,f,m)!=100 || SGTacticalTrait(h,ABILITY_SHEER_FORCE)
+         || SGTacticalTrait(f,ABILITY_SHIELD_DUST) || SGTacticalHeld(f,HOLD_EFFECT_COVERT_CLOAK)
