@@ -1,0 +1,92 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14296,10 +14296,10 @@
+  * move, and uses the other foe's FULL current HP (no speculative chip). */
+ struct SG273Action { enum Move move; enum BattlerId target; u32 low, high; u8 role; int atk, spa; };
+ enum { SG273_ATTACK=1, SG273_SCREEN, SG273_HEAL, SG273_DROP, SG274_GUARD, SG274_REDIRECT };
+-static bool32 SG273Scope(void)
++static bool32 SG273ScopeEx(bool32 replacement)
+ {
+     if (SGDoubleLiveMask()!=15 || gBattlersCount!=4 || gAbsentBattlerFlags
+-        || !SGDoubleScope(0) || !SGDoubleScope(2) || CountUsablePartyMons(1)
++        || !SGDoubleScope(0) || !SGDoubleScope(2) || (!replacement && CountUsablePartyMons(1))
+         || gBattleWeather || gFieldStatuses || gSideStatuses[0] || gSideStatuses[1]
+         || B_AFFECTION_MECHANICS || GetConfig(B_CRIT_CHANCE)<GEN_2 || GetConfig(B_BADGE_BOOST)==GEN_3)
+         return FALSE;
+@@ -14335,6 +14335,7 @@
+     }
+     return TRUE;
+ }
++static bool32 SG273Scope(void) { return SG273ScopeEx(FALSE); }
+ static bool32 SG273AttackRange(enum BattlerId b, enum BattlerId f, enum Move m, u32 *low, u32 *high)
+ {
+     if (!SG253Attack(b,f,m) || GetMoveAdditionalEffectCount(m)) return FALSE;
+@@ -28573,6 +28574,31 @@
+     }
+     return peak;
+ }
++/* A reserve count is not a revealed moveset. Do not inspect an opponent's
++ * benched species, HP, moves, ability, item, or RNG. The additional visible
++ * turn and uncommitted quarter-HP margin are conservative preferences, not
++ * a guarantee against an unseen threat. Replan from the next live receipt.
++ * Require distinct reliable ordinary own answers with spare PP; no future
++ * KO, targeting, immunity, or healing credit is taken for the unseen foe. */
++static bool32 SG277FlexibleAnswers(struct Pokemon *mon,enum BattlerId actor)
++{
++    enum Type first=TYPE_NONE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=mon?GetMonData(mon,MON_DATA_MOVE1+j):gBattleMons[actor].moves[j];
++        if (mon?GetMonData(mon,MON_DATA_PP1+j)<3:(!SGTacticalMovePPAvailable(actor,j)||!SG253Legal(actor,m)||gBattleMons[actor].pp[j]<3)) continue;
++        if (!SG129Plain(m) || GetMovePriority(m) || MoveMakesContact(m) || GetMoveAdditionalEffectCount(m)
++            || MoveIgnoresTargetAbility(m) || IsSoundMove(m) || IsZMove(m) || IsMaxMove(m)
++            || (GetMoveAccuracy(m) && GetMoveAccuracy(m)!=100)
++            || !(mon?SG133StableReserveType(mon,m):SG133StableActiveType(actor,m))) continue;
++        enum Type t=GetMoveType(m);
++        if (t<=TYPE_NONE || t>=TYPE_STELLAR || t==TYPE_MYSTERY) continue;
++        if (first!=TYPE_NONE && t!=first) return TRUE;
++        first=t;
++    }
++    return FALSE;
++}
++
+ static u32 SG276CertifiedReserve(enum BattlerId actor)
+ {
+     enum BattlerId ally=actor^2;
+@@ -28582,8 +28608,12 @@
+         || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
+         || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&prior))
+         || gChosenActionByBattler[ally]==B_ACTION_SWITCH || !CountUsablePartyMons(0)
+-        || !CanBattlerEscape(actor) || !SG273Scope()
++        || !CanBattlerEscape(actor)
+         || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))) return PARTY_SIZE;
++    u32 enemyReserves=CountUsablePartyMons(1);
++    if (enemyReserves>1 || !SG273ScopeEx(enemyReserves!=0)) return PARTY_SIZE;
++    if (enemyReserves && (gBattleMons[1].hp!=gBattleMons[1].maxHP
++        || gBattleMons[3].hp!=gBattleMons[3].maxHP || !SG277FlexibleAnswers(NULL,ally))) return PARTY_SIZE;
+     bool32 havePrior=SGDoubleTacticalPlan(actor,r,&prior);
+     enum Type own[3],at[3];GetBattlerTypes(actor,FALSE,own);GetBattlerTypes(ally,FALSE,at);
+     u32 lethal=0,allyCost=0;
+@@ -28610,6 +28640,7 @@
+         allyCost+=peak;
+     }
+     if (!lethal || 2*allyCost>=gBattleMons[ally].hp || SGTacticalPressure(ally,at)>allyCost) return PARTY_SIZE;
++    if (enemyReserves && 3*allyCost+(gBattleMons[ally].maxHP+3)/4>=gBattleMons[ally].hp) return PARTY_SIZE;
+     struct SG273Action opts[2][16];u32 count[2]={0},allyAnswer=0;
+     for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(b,j))
+     {
+@@ -28660,7 +28691,13 @@
+             }
+         }
+         if (entry+2*cost>=hp || !((answer&2 && allyAnswer&8) || (answer&8 && allyAnswer&2))) continue;
+-        u32 margin=hp-entry-2*cost;
++        u32 budget=2*cost;
++        if (enemyReserves)
++        {
++            budget=3*cost+(GetMonData(mon,MON_DATA_MAX_HP)+3)/4;
++            if (entry+budget>=hp || !SG277FlexibleAnswers(mon,actor)) continue;
++        }
++        u32 margin=hp-entry-budget;
+         if (best==PARTY_SIZE || margin>bestMargin) {best=slot;bestMargin=margin;}
+     }
+     return best;
