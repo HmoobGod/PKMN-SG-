@@ -1,0 +1,79 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15549,7 +15549,9 @@
+ }
+ static bool32 SG293SpreadRange(enum BattlerId h,enum BattlerId f,enum Move m,u32 *upper)
+ {
+-    if (!SG293SpreadSteps(m) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=TARGET_BOTH || SGDoubleLiveMask()!=15 || gAbsentBattlerFlags
++    if (!SG293SpreadSteps(m) || !SG287ContactSafe(h,f,m) || !SG253Legal(h,m) || GetBattlerMoveTargetType(h,m)!=TARGET_BOTH || !IsBattlerAlive(f) || !(f&1)
++        || !((SGDoubleLiveMask()==15 && !gAbsentBattlerFlags)
++            || (!IsBattlerAlive(f^2) && !gBattleMons[f^2].hp && gAbsentBattlerFlags==(1u<<(f^2)) && gBattlersCount==4))
+         || !SG133StableActiveType(h,m) || !SGTacticalReachable(h,f,m) || SGTacticalRedirectRisk(h,f,m)
+         || SG143Accuracy(h,f,m)<95 || SGTacticalAccuracy(h,f,m)<95 || SGTacticalTrait(h,ABILITY_SHEER_FORCE)
+         || SGTacticalTrait(f,ABILITY_SHIELD_DUST) || SGTacticalHeld(f,HOLD_EFFECT_COVERT_CLOAK)
+@@ -15646,6 +15648,36 @@
+     return SG286Pressure(f,w);
+ }
+ 
++static u32 SG294LateSpreadPair(enum BattlerId h,enum BattlerId f,enum Move help,enum Move attack)
++{
++    enum BattlerId a=h^2,w=f^2;bool32 last=!IsBattlerAlive(w);
++    u32 step=SG293SpreadSteps(help),hs=SGTacticalEffectiveSpeed(h),as=SGTacticalEffectiveSpeed(a),fs=SGTacticalEffectiveSpeed(f);
++    if (!last || !step || !as || !fs || hs<=max(as,fs) || (!last && hs<=SGTacticalEffectiveSpeed(w)) || as>=fs
++        || GetConfig(B_RECALC_TURN_AFTER_ACTIONS)<GEN_8 || gBattleMons[f].statStages[STAT_SPEED]<step) return 0;
++    u32 reduced=SGTacticalEffectiveSpeedAtStage(f,gBattleMons[f].statStages[STAT_SPEED]-step),upper,lo,hi;
++    u32 miss=100*(100-min(SG143Accuracy(h,f,help),SGTacticalAccuracy(h,f,help)));
++    if (miss>1000 || !reduced || as<=reduced || !SG293SpreadRange(h,f,help,&upper) || upper>=gBattleMons[f].hp
++        || !SG274BeforeFoe(h,f,help) || SGTacticalRecoveryEarly(h,a,help,attack)
++        || !SGTacticalAllyHealSafe(h,a) || !SG273AttackRange(a,f,attack,&lo,&hi)
++        || lo<gBattleMons[f].hp || SG132AdditionalBlock(f,attack) || !SG287ContactSafe(a,f,attack) || SG293Direct(h,f)) return 0;
++    if (SG293Direct(a,f)) return 0;
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalMovePPAvailable(b,j)) continue;
++        enum Move m=gBattleMons[b].moves[j];bool32 known=FALSE;
++        for (u32 q=0;q<4;q++) if (IsBattlerAlive(q))
++        {
++            struct SG273Action act;
++            if (SG284Read(b,m,q,&act) || ((q&1) && SG293SpreadRange(b,q,m,&hi))) known=TRUE;
++        }
++        if (!known) return 0;
++    }
++    for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (SGTacticalMovePPAvailable(0,i) && SGTacticalMovePPAvailable(2,j)
++            && SG145PairRescue(f,gBattleMons[0].moves[i],gBattleMons[2].moves[j])) return 0;
++    return SG286Pressure(f,w);
++}
++
+ static u32 SGTacticalSelectDoubleRank(enum BattlerId battler, const struct ChooseMoveStruct *info,
+                                      u8 mask, const struct SGTacticalPlan *prior, u8 *slot, u8 *target, u32 scores[4][4])
+ {
+@@ -16686,6 +16718,28 @@
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
+         }
+     }
++    /* Patch294: sole live opposing target, including a revealed final
++     * replacement. All earlier plans precede this fallback. No unseen foe. */
++    if (!sg293EarlierDrop && !screenFound && (forecast || prior)
++        && (SGDoubleLiveMask()==7 || SGDoubleLiveMask()==13))
++    {
++        enum BattlerId f=IsBattlerAlive(1)?1:3;
++        if (SG286LateScope(f))
++        {
++            u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
++            for (u32 h=0;h<4;h+=2) for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                enum Move help=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];u8 mine=battler==h?i:j;
++                if (!SG293SpreadSteps(help) || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
++                    || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                    || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=f))) continue;
++                u32 score=SG294LateSpreadPair(h,f,help,attack);
++                if (score && mine==os && f==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=mine;bestTarget=f;}
++            }
++            if (originalViable) {bestSlot=os;bestTarget=ot;}
++        }
++    }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
