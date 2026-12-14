@@ -1,0 +1,113 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -30666,7 +30666,7 @@
+     default: return FALSE;
+     }
+ }
+-static u32 SG305CompetingReserve(enum BattlerId actor)
++static u32 SG306CompetingReserve(enum BattlerId actor, bool32 resistant)
+ {
+     enum BattlerId ally=actor^2;
+     const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor),*ar=SGDoubleReceiptFor(ally);
+@@ -30709,7 +30709,10 @@
+                 || SGTacticalTypeModifier(GetMoveType(m),at)!=0 || !SGTacticalTypeModifier(GetMoveType(m),ht)) return PARTY_SIZE;
+         }
+     }
+-    bool32 pair=FALSE;
++    /* Compare only actual certified drop pairs. A resistant option must
++     * improve the conservative exposure bound for every admitted pair;
++     * do not assume a particular enemy target or selected attack. */
++    bool32 pair=FALSE;u32 stayFloor=65535;
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(actor,j))
+     {
+         enum Move m=gBattleMons[actor].moves[j];bool32 modeled=FALSE;
+@@ -30723,12 +30726,34 @@
+             if (havePrior && prior.target!=(f^2)) continue;
+             if (!SG273ActionRead(ally,onlyAttack,f^2,&b,FALSE)) continue;
+             acts[actor/2]=a;acts[ally/2]=b;
+-            if (SG273Pair(acts,FALSE)) pair=TRUE;
++            if (SG273Pair(acts,FALSE))
++            {
++                pair=TRUE;
++                if (resistant)
++                {
++                    enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++                    u32 floor=65535;
++                    for (u32 k=0;k<MAX_MON_MOVES;k++) if (SGTacticalEnemyMoveAvailable(f,k))
++                    {
++                        enum Move em=gBattleMons[f].moves[k];bool32 phys=IsBattleMovePhysical(em);
++                        int steps=phys?a.atk:a.spa;
++                        if (!steps || !SG274BeforeFoe(actor,f,m)) return PARTY_SIZE;
++                        u32 lowered=SGTacticalLoweredOffense(f,phys?STAT_ATK:STAT_SPATK,steps),pw=GetMovePower(em);
++                        if (!lowered || !pw || SGTacticalTrait(f,ABILITY_TINTED_LENS)
++                            || SGTacticalTrait(f,ABILITY_ADAPTABILITY) || SGTacticalTrait(f,ABILITY_STAKEOUT)) return PARTY_SIZE;
++                        u32 lo=min(SGTacticalDamageRangePowerAttack(f,actor,em,ft,ht,pw,lowered).low,
++                            SG143DamageRollsMode(f,actor,em,ft,ht,pw,lowered,NULL,FALSE,FALSE).low);
++                        floor=min(floor,lo);
++                    }
++                    if (floor==65535 || !floor) return PARTY_SIZE;
++                    stayFloor=min(stayFloor,floor);
++                }
++            }
+         }
+         if (!modeled) return PARTY_SIZE;
+     }
+     if (!pair) return PARTY_SIZE;
+-    u32 best=PARTY_SIZE,bestHP=0;
++    u32 best=PARTY_SIZE,bestHP=0,bestCost=65535;
+     for (u32 slot=0;slot<PARTY_SIZE;slot++)
+     {
+         if (slot==gBattlerPartyIndexes[0] || slot==gBattlerPartyIndexes[2]) continue;
+@@ -30742,7 +30767,33 @@
+             && !SG305QuietReserveTrait(GetSpeciesInnate(sp,i))) quiet=FALSE;
+         if (!quiet) continue;
+         enum Type types[3]={GetSpeciesType(sp,0),GetSpeciesType(sp,1),TYPE_MYSTERY};
+-        u32 entry=0;if (!SG135EntryCost(mon,types,&entry) || entry || !SG303LateReserve(mon,actor,types)) continue;
++        u32 entry=0;if (!SG135EntryCost(mon,types,&entry) || entry) continue;
++        u32 cost=0;
++        if (!resistant)
++        {
++            if (!SG303LateReserve(mon,actor,types)) continue;
++        }
++        else
++        {
++            bool32 allowed=TRUE,nonzero=FALSE;
++            for (u32 f=1;f<4;f+=2)
++            {
++                if (SGTacticalTrait(f,ABILITY_TINTED_LENS) || SGTacticalTrait(f,ABILITY_ADAPTABILITY)
++                    || SGTacticalTrait(f,ABILITY_STAKEOUT)) allowed=FALSE;
++                for (u32 k=0;k<MAX_MON_MOVES;k++) if (SGTacticalEnemyMoveAvailable(f,k))
++                {
++                    enum Move em=gBattleMons[f].moves[k];uq4_12_t mod=SGTacticalTypeModifier(GetMoveType(em),types);
++                    if (mod>UQ_4_12(0.5)) allowed=FALSE;
++                    if (mod) nonzero=TRUE;
++                }
++                /* Partner independently removes either foe before it acts,
++                 * and is immune itself. One remaining enemy action at most;
++                 * take the worse bound regardless of which enemy survives.
++                 * Still budget two rounds for reserve survivability. */
++                cost=max(cost,SG276Pressure(mon,types,f));
++            }
++            if (!allowed || !nonzero || cost>=stayFloor || 2*cost>=hp) continue;
++        }
+         u32 fullAnswers=0;
+         for (u32 f=1;f<4;f+=2) for (u32 j=0;j<MAX_MON_MOVES;j++) if (GetMonData(mon,MON_DATA_PP1+j)>=2)
+         {
+@@ -30753,14 +30804,15 @@
+                 && SG131ReserveHit(mon,types,f,m)>=gBattleMons[f].hp) fullAnswers|=1u<<f;
+         }
+         if (fullAnswers!=0xA) continue;
+-        if (best==PARTY_SIZE || hp>bestHP) {best=slot;bestHP=hp;}
++        if (best==PARTY_SIZE || cost<bestCost || (cost==bestCost && hp>bestHP)) {best=slot;bestHP=hp;bestCost=cost;}
+     }
+     return best;
+ }
+ static u32 SG276Reserve(enum BattlerId b)
+ {
+     u32 slot=SG129Reserve(b);if (slot<PARTY_SIZE) return slot;
+-    slot=SG276CertifiedReserve(b);return slot<PARTY_SIZE?slot:SG305CompetingReserve(b);
++    slot=SG276CertifiedReserve(b);if (slot<PARTY_SIZE) return slot;
++    slot=SG306CompetingReserve(b,FALSE);return slot<PARTY_SIZE?slot:SG306CompetingReserve(b,TRUE);
+ }
+ 
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
