@@ -1,0 +1,73 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -15709,12 +15709,12 @@
+ 
+ /* Patch297: focus a single-target debuff and full-HP finisher on the same faster threat.
+  * Charge both enemy actions, preserving the already observed mitigation on the other. */
+-static u32 SG297FocusedPair(enum BattlerId h, enum BattlerId f, enum Move help, enum Move attack)
++static u32 SG297FocusedPair(enum BattlerId h, enum BattlerId f, enum Move help, enum Move attack, bool32 cleanSpecial)
+ {
+     enum BattlerId a=h^2,w=f^2;
+     u32 hi,lo;int atk,spa;
+     if (GetMoveTarget(help)!=TARGET_SELECTED || !SG288DropRange(h,w,help,&hi,&atk,&spa) || hi>=gBattleMons[w].hp
+-        || (gBattleMons[f].statStages[STAT_ATK]>=DEFAULT_STAT_STAGE && gBattleMons[f].statStages[STAT_SPATK]>=DEFAULT_STAT_STAGE)
++        || (cleanSpecial ? (spa<=0 || atk!=0) : (gBattleMons[f].statStages[STAT_ATK]>=DEFAULT_STAT_STAGE && gBattleMons[f].statStages[STAT_SPATK]>=DEFAULT_STAT_STAGE))
+         || !SG274BeforeFoe(h,w,help) || !SG274BeforeFoe(h,f,help)
+         || SGTacticalEffectiveSpeed(w)<=SGTacticalEffectiveSpeed(a)
+         || SGTacticalEffectiveSpeed(h)<=SGTacticalEffectiveSpeed(a)
+@@ -16945,7 +16945,7 @@
+             if (SG284LateWind(h,f,attack)) {bestSlot=mine;bestTarget=battler==h?h:f;goto sg137_selected;}
+         }
+     }
+-    bool32 sg293EarlierDrop=FALSE;
++    bool32 sg293EarlierDrop=FALSE, sg299EarlierSpread=FALSE;
+     /* Last-resort damaging speed suppression, only after canonical plans. */
+     if (!screenFound && (forecast || prior) && IsBattlerAlive(0) && IsBattlerAlive(2))
+     {
+@@ -17043,6 +17043,7 @@
+                         || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=(battler==h?f:anchor)))) continue;
+                     u32 score=SG293Pair(h,f,help,attack);
++                    if (score) sg299EarlierSpread=TRUE;
+                     if (score && mine==os && mt==ot) originalViable=TRUE;
+                     if (score>best) {best=score;bestSlot=mine;bestTarget=mt;}
+                 }
+@@ -17128,13 +17129,37 @@
+                         || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
+                         || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=w))) continue;
+-                    u32 score=SG297FocusedPair(h,f,help,attack);
++                    u32 score=SG297FocusedPair(h,f,help,attack,FALSE);
+                     if (score && mine==os && w==ot) originalViable=TRUE;
+                     if (score>best) {best=score;bestSlot=mine;bestTarget=w;}
+                 }
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
+         }
+     }
++    /* Patch299: same-target special suppression in a genuine later clean
++     * dual state, after prior admitted plans. The replacement need not have
++     * been seen earlier, and no negative stage is invented. Use the exact
++     * SG297 aggregate bounds, full-HP finisher and cleanup, prior receipts,
++     * contact and critical risk guards; never override a selected switch. */
++    if (!sg293EarlierDrop && !sg299EarlierSpread && !screenFound && (forecast || prior) && gBattleTurnCounter
++        && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH && SG273Scope())
++    {
++        u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
++        for (u32 f=1;f<4;f+=2) for (u32 h=0;h<4;h+=2)
++            for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                enum Move help=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                u8 w=f^2,mine=battler==h?i:j;int atk,spa;
++                if (!SG288DropSteps(help,&atk,&spa) || !spa || atk || GetMoveTarget(help)!=TARGET_SELECTED
++                    || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
++                    || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                    || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=w))) continue;
++                u32 score=SG297FocusedPair(h,f,help,attack,TRUE);
++                if (score && mine==os && w==ot) originalViable=TRUE;
++                if (score>best) {best=score;bestSlot=mine;bestTarget=w;}
++            }
++        if (originalViable) {bestSlot=os;bestTarget=ot;}
++    }
+ sg137_selected:;
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
