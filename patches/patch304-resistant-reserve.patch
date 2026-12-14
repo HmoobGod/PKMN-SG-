@@ -1,0 +1,94 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -30214,6 +30214,55 @@
+         && SGTacticalPressure(ally,pt)<=allyHigh
+         && (allyCrit<gBattleMons[ally].hp || risk<=1000);
+ }
++/* Patch304 experiment: a resistant reserve must independently handle
++ * both full-HP foes, budget three full rounds of pessimistic damage for
++ * itself and partner, and take no credit for favorable target distribution,
++ * entry effects, healing or ability-based immunity. Old immune path first. */
++static u32 SG276Pressure(struct Pokemon *mon,const enum Type types[3],enum BattlerId f);
++static bool32 SG304ResistantReserve(struct Pokemon *mon, enum BattlerId actor, const enum Type types[3])
++{
++    if (!SG276ReserveKnown(mon,actor) || GetMonData(mon,MON_DATA_HELD_ITEM)
++        || GetMonData(mon,MON_DATA_HELD_ITEM_TWO)) return FALSE;
++    enum BattlerId ally=actor^2;
++    enum Type at[3];GetBattlerTypes(ally,FALSE,at);
++    u32 entry=0,cost=0,allyCost=0,hp=GetMonData(mon,MON_DATA_HP);
++    bool32 resisted=FALSE;
++    if (!SG135EntryCost(mon,types,&entry) || entry>=hp) return FALSE;
++    for (u32 f=1;f<4;f+=2)
++    {
++        if (SGTacticalTrait(f,ABILITY_TINTED_LENS) || SGTacticalTrait(f,ABILITY_ADAPTABILITY)
++            || SGTacticalTrait(f,ABILITY_STAKEOUT)) return FALSE;
++        enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++        struct SGTacticalThreat t=SGTacticalReadThreat(f,ally);if (!t.known) return FALSE;
++        u32 peak=0;bool32 answer=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++        {
++            enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++            uq4_12_t mod=SGTacticalTypeModifier(GetMoveType(m),types);
++            if (mod>UQ_4_12(0.5) || !pw || GetMoveAdditionalEffectCount(m)
++                || MoveMakesContact(m) || MoveIgnoresTargetAbility(m)
++                || MoveIgnoresTypeIfFlyingAndUngrounded(m) || !SG133StableActiveType(f,m)) return FALSE;
++            if (mod) resisted=TRUE;
++            bool32 phys=IsBattleMovePhysical(m);
++            u32 hi=max(phys?t.physical:t.special,SG143DamageRollsMode(f,ally,m,ft,at,pw,0,NULL,FALSE,FALSE).high);
++            peak=max(peak,max(SG143DamageRollsMode(f,ally,m,ft,at,pw,0,NULL,TRUE,FALSE).high,
++                uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),hi)+1));
++        }
++        allyCost+=peak;cost+=SG276Pressure(mon,types,f);
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (GetMonData(mon,MON_DATA_PP1+j)>=3)
++        {
++            enum Move m=GetMonData(mon,MON_DATA_MOVE1+j);
++            if (SG129Plain(m) && !GetMovePriority(m) && !MoveMakesContact(m)
++                && !MoveIgnoresTargetAbility(m) && SG133StableReserveType(mon,m)
++                && !IsSoundMove(m) && !IsZMove(m) && !IsMaxMove(m)
++                && (!GetMoveAccuracy(m)||GetMoveAccuracy(m)==100)
++                && SG131ReserveHit(mon,types,f,m)>=gBattleMons[f].hp) answer=TRUE;
++        }
++        if (!answer) return FALSE;
++    }
++    return resisted && entry+3*cost<hp && 3*allyCost<gBattleMons[ally].hp
++        && SGTacticalPressure(ally,at)<=allyCost;
++}
+ static bool32 SG303LateReserve(struct Pokemon *mon, enum BattlerId actor, const enum Type types[3])
+ {
+     if (!SG276ReserveKnown(mon,actor)) return FALSE;
+@@ -30357,6 +30406,7 @@
+         lethal = 0xA;
+     }
+     u32 best = PARTY_SIZE, bestMargin = 0, bestKO = 0, bestEffective = 0;
++    bool32 bestResistant=FALSE;
+     for (u32 slot = 0; slot < PARTY_SIZE; slot++)
+     {
+         if (slot == gBattlerPartyIndexes[0] || slot == gBattlerPartyIndexes[2]) continue;
+@@ -30371,7 +30421,12 @@
+             || hp < GetMonData(mon, MON_DATA_MAX_HP) / 5 || GetMonData(mon, MON_DATA_STATUS)
+             || (held != ITEM_NONE && !passiveReserve) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
+         enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
+-        if (laterCombined && !SG303LateReserve(mon,actor,types)) continue;
++        bool32 resistantCandidate=FALSE;
++        if (laterCombined && !SG303LateReserve(mon,actor,types))
++        {
++            if ((best<PARTY_SIZE && !bestResistant) || !SG304ResistantReserve(mon,actor,types)) continue;
++            resistantCandidate=TRUE;
++        }
+         u32 cost = 0, ko = 0, effective = 0; bool32 viable = TRUE;
+         if (!SG135EntryCost(mon, types, &cost) || cost >= hp) continue;
+         for (enum BattlerId foe = 1; foe < 4; foe += 2)
+@@ -30424,9 +30479,10 @@
+         if (!viable || cost >= hp / 2 || (setupEscape && (cost || !ko))) continue;
+         /* A modeled one-hit answer reduces exposure for the partner.
+          * It outranks excess reserve HP only after the strict survival gate. */
+-        if (best == PARTY_SIZE || ko > bestKO || (ko == bestKO && effective > bestEffective)
+-            || (ko == bestKO && effective == bestEffective && hp - cost > bestMargin))
+-        { best = slot; bestMargin = hp - cost; bestKO = ko; bestEffective = effective; }
++        if (best == PARTY_SIZE || (bestResistant && !resistantCandidate)
++            || (bestResistant==resistantCandidate && (ko > bestKO || (ko == bestKO && effective > bestEffective)
++                || (ko == bestKO && effective == bestEffective && hp - cost > bestMargin))))
++        { best = slot; bestMargin = hp - cost; bestKO = ko; bestEffective = effective; bestResistant=resistantCandidate; }
+     }
+     return best;
+ }
