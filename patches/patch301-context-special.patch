@@ -1,0 +1,109 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14296,6 +14296,51 @@
+  * move, and uses the other foe's FULL current HP (no speculative chip). */
+ struct SG273Action { enum Move move; enum BattlerId target; u32 low, high; u8 role; int atk, spa; };
+ enum { SG273_ATTACK=1, SG273_SCREEN, SG273_HEAL, SG273_DROP, SG274_GUARD, SG274_REDIRECT };
++/* Patch301: contextual trait admission only for the observed-offense
++ * focused noncontact damage plan. Damp prevents explosions/Aftermath;
++ * Keen Eye boosts accuracy and blocks accuracy drops. Insomnia/Early Bird
++ * affect sleep. Inspect every available live move, never unseen reserves.
++ * No damage/accuracy credit for the newly admitted traits. */
++static bool32 SG301ContextTrait(enum BattlerId b, enum Ability a)
++{
++    if (SG247KnownTrait(b,a)) return TRUE;
++    if (IsOnPlayerSide(b)) return FALSE;
++    switch (a)
++    {
++    case ABILITY_DAMP: case ABILITY_KEEN_EYE:
++    case ABILITY_INSOMNIA: case ABILITY_EARLY_BIRD: return TRUE;
++    default: return FALSE;
++    }
++}
++static bool32 SG301ContextKnown(enum BattlerId b)
++{
++    if (!SG301ContextTrait(b,gBattleMons[b].ability)) return FALSE;
++    for (u32 i=0;i<ARRAY_COUNT(gBattleMons[b].innates);i++)
++        if (!SG301ContextTrait(b,gBattleMons[b].innates[i])
++            || (gBattleMons[b].innates[i]!=ABILITY_NONE && !SG143Trait(b,gBattleMons[b].innates[i]))) return FALSE;
++    return TRUE;
++}
++static bool32 SG301ContextMoves(void)
++{
++    for (u32 b=0;b<4;b++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!(b&1 ? SGTacticalEnemyMoveAvailable(b,j) : SGTacticalMovePPAvailable(b,j))) continue;
++        enum Move m=gBattleMons[b].moves[j];
++        if (m<=MOVE_NONE || m>=MOVES_COUNT || IsBattleMoveStatus(m) || GetMoveEffect(m)!=EFFECT_HIT
++            || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(b,m)!=TARGET_SELECTED
++            || MoveMakesContact(m) || GetMoveStrikeCount(m)>1 || GetMovePriority(m)!=0
++            || MoveIgnoresTargetAbility(m) || GetMoveAccuracy(m)!=100 || !SG133StableActiveType(b,m)) return FALSE;
++        u32 n=GetMoveAdditionalEffectCount(m);
++        if (n)
++        {
++            if ((b&1) || n!=1) return FALSE;
++            const struct AdditionalEffect *e=GetMoveAdditionalEffectById(m,0);
++            if (e->self || e->preAttackEffect || e->onChargeTurnOnly || e->onlyIfTargetRaisedStats || e->chance!=100
++                || (e->moveEffect!=MOVE_EFFECT_ATK_MINUS_1 && e->moveEffect!=MOVE_EFFECT_SP_ATK_MINUS_1)) return FALSE;
++        }
++    }
++    return TRUE;
++}
+ static bool32 SG273ScopeWithSpeed(bool32 replacement, u32 observedSlow)
+ {
+     if (SGDoubleLiveMask()!=15 || gBattlersCount!=4 || gAbsentBattlerFlags
+@@ -14305,7 +14350,7 @@
+         return FALSE;
+     for (u32 b=0;b<4;b++)
+     {
+-        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !SG247Known(b)
++        if (!SGDoubleGimmickAllowed(b) || SG140OrderUncertain(b) || !(observedSlow==3 ? SG301ContextKnown(b) : SG247Known(b))
+             || gBattleMons[b].status1 || gBattleMons[b].volatiles.confusionTurns
+             || gBattleMons[b].volatiles.gastroAcid || gBattleMons[b].volatiles.overwrittenAbility
+             || gBattleMons[b].volatiles.substitute || gBattleMons[b].volatiles.transformed
+@@ -14319,7 +14364,7 @@
+         for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
+         for (u32 j=0;j<NUM_BATTLE_STATS;j++)
+             if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE
+-                && !((b&1) && gBattleMons[b].statStages[j]<DEFAULT_STAT_STAGE && ((observedSlow==TRUE && j==STAT_SPEED) || (observedSlow==2 && (j==STAT_ATK || j==STAT_SPATK))))) return FALSE;
++                && !((b&1) && gBattleMons[b].statStages[j]<DEFAULT_STAT_STAGE && ((observedSlow==TRUE && j==STAT_SPEED) || ((observedSlow==2 || observedSlow==3) && (j==STAT_ATK || j==STAT_SPATK))))) return FALSE;
+         if (b&1)
+         {
+             if (gBattleMons[b].hp!=SGTacticalFocusHP(b) || SGTacticalScreenBreaker(b)) return FALSE;
+@@ -17101,23 +17146,25 @@
+         for (u32 e=1;e<4;e+=2) if (IsBattlerAlive(e) && (gBattleMons[e].statStages[STAT_ATK]<DEFAULT_STAT_STAGE
+             || gBattleMons[e].statStages[STAT_SPATK]<DEFAULT_STAT_STAGE)) observed=TRUE;
+         bool32 dual=SGDoubleLiveMask()==15 && SG273ScopeWithSpeed(FALSE,2);
++        bool32 contextual=!dual && observed && SGDoubleLiveMask()==15 && SG273ScopeWithSpeed(FALSE,3) && SG301ContextMoves();
+         u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
+         if (observed) for (u32 f=1;f<4;f+=2) for (u32 h=0;h<4;h+=2)
+             for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
+             {
+-                if (!IsBattlerAlive(f) || (!dual && !SG296LateScope(f,TRUE))) continue;
++                if (!IsBattlerAlive(f) || (!dual && !contextual && !SG296LateScope(f,TRUE))) continue;
+                 enum Move help=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];int atk,spa;
+                 bool32 spread=dual && GetMoveTarget(help)==TARGET_BOTH;
+-                u8 anchor=spread?GetOpposingSideBattler(h):f,finish=dual?f^2:f,mine=battler==h?i:j,mt=battler==h?anchor:finish;
++                u8 anchor=spread?GetOpposingSideBattler(h):f,finish=(dual||contextual)?f^2:f,mine=battler==h?i:j,mt=battler==h?anchor:finish;
+                 if (!SG288DropSteps(help,&atk,&spa) || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
+                     || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                     || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=(battler==h?finish:anchor)))) continue;
+                 u32 score=spread?SG296SpreadPair(h,f,help,attack):SG296SinglePair(h,f,help,attack);
++                if (contextual) {if (score) best=score;continue;}
+                 if (score && mine==os && mt==ot) originalViable=TRUE;
+                 if (score>best) {best=score;bestSlot=mine;bestTarget=mt;}
+             }
+         if (originalViable) {bestSlot=os;bestTarget=ot;}
+-        if (!best && observed && dual)
++        if (!best && observed && (dual || contextual))
+         {
+             for (u32 f=1;f<4;f+=2) for (u32 h=0;h<4;h+=2)
+                 for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
+@@ -17128,6 +17175,7 @@
+                         || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
+                         || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
+                         || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=w))) continue;
++                    if (contextual && (atk || !spa)) continue;
+                     u32 score=SG297FocusedPair(h,f,help,attack);
+                     if (score && mine==os && w==ot) originalViable=TRUE;
+                     if (score>best) {best=score;bestSlot=mine;bestTarget=w;}
