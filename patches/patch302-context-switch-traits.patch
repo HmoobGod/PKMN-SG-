@@ -1,0 +1,15 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14309,6 +14309,12 @@
+     {
+     case ABILITY_DAMP: case ABILITY_KEEN_EYE:
+     case ABILITY_INSOMNIA: case ABILITY_EARLY_BIRD: return TRUE;
++    /* Patch302: only in the existing noncontact, no-flinch, no-entry-effect
++     * context. Inner Focus blocks flinch and Intimidate, neither is used. */
++    case ABILITY_INNER_FOCUS: return TRUE;
++    /* Backdraft is a voluntary switch-out trigger. No opposing reserve
++     * may be available in this mode; no switch-out effect is credited. */
++    case ABILITY_BACKDRAFT: return !CountUsablePartyMons(1);
+     default: return FALSE;
+     }
+ }
