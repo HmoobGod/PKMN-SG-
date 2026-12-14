@@ -1,0 +1,115 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -30152,6 +30152,90 @@
+     }
+     return setup && critUpper<=2500 && combined<gBattleMons[foe].hp && gBattleMons[foe].hp==SGTacticalFocusHP(foe);
+ }
++/* Patch303 experiment: a later clean dual threat may be jointly lethal
++ * even when each foe is individually survivable. No prediction of target
++ * distribution or unseen opponents. Reuse the legacy reserve certificate;
++ * admit only a typing-immune reserve with an independent full-HP answer.
++ * A status, suppression or timely direct alternative keeps old policy. */
++static bool32 SG276ReserveKnown(struct Pokemon *mon, enum BattlerId actor);
++static bool32 SG303LateCombined(enum BattlerId actor)
++{
++    enum BattlerId ally=actor^2;
++    const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor),*ar=SGDoubleReceiptFor(ally);
++    struct SGTacticalPlan prior;
++    if (!gBattleTurnCounter || !r || !ar || !SGDoubleSameContext(actor,r)
++        || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
++        || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&prior))
++        || !SG273Scope() || !CountUsablePartyMons(0)) return FALSE;
++    enum Type at[3],pt[3];GetBattlerTypes(actor,FALSE,at);GetBattlerTypes(ally,FALSE,pt);
++    u32 hp=gBattleMons[actor].hp, sum=0, allyHigh=0, allyCrit=0, risk=0;
++    for (u32 f=1;f<4;f+=2)
++    {
++        enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++        struct SGTacticalThreat t=SGTacticalReadThreat(f,ally);
++        if (!t.known || SGTacticalTrait(f,ABILITY_STAKEOUT) || SGTacticalTrait(f,ABILITY_MOLD_BREAKER)
++            || SGTacticalTrait(f,ABILITY_TERAVOLT) || SGTacticalTrait(f,ABILITY_TURBOBLAZE)) return FALSE;
++        u32 low=0,high=0,ph=0,pc=0,pr=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++        {
++            enum Move m=gBattleMons[f].moves[j];u32 pw=GetMovePower(m);
++            if (!pw || MoveMakesContact(m) || MoveIgnoresTypeIfFlyingAndUngrounded(m)
++                || SGTacticalMovePower(f,actor,m)!=pw || SGTacticalMovePower(f,ally,m)!=pw
++                || SG143Accuracy(f,actor,m)!=100 || SG143Accuracy(f,ally,m)!=100
++                || SGTacticalRedirectRisk(f,actor,m) || SGTacticalRedirectRisk(f,ally,m)) return FALSE;
++            struct SGTacticalRange v=SGTacticalDamageRange(f,actor,m,ft,at),w=SG143DamageRollsMode(f,actor,m,ft,at,pw,0,NULL,FALSE,FALSE);
++            low=max(low,min(v.low,w.low));high=max(high,max(v.high,w.high));
++            u32 p=max(IsBattleMovePhysical(m)?t.physical:t.special,SG143DamageRollsMode(f,ally,m,ft,pt,pw,0,NULL,FALSE,FALSE).high);
++            ph=max(ph,p);pc=max(pc,max(SG143DamageRollsMode(f,ally,m,ft,pt,pw,0,NULL,TRUE,FALSE).high,
++                uq4_12_multiply_by_int_half_down(GetConfig(B_CRIT_MULTIPLIER)>=GEN_6?UQ_4_12(1.5):UQ_4_12(2.0),p)+1));
++            struct SG143Odds o=SG143CritOdds(f,ally,m);
++            if (!o.denominator || o.denominator>256 || o.numerator>o.denominator) return FALSE;
++            pr=max(pr,(10000*o.numerator+o.denominator-1)/o.denominator);
++        }
++        if (low<(hp+2)/3 || high>=hp) return FALSE;
++        sum+=low;allyHigh+=ph;allyCrit+=pc;risk+=pr;
++        u32 direct=0;
++        for (u32 b=0;b<4;b+=2)
++        {
++            u32 peak=0;bool32 modeled=FALSE;
++            for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(b,j))
++            {
++                enum Move m=gBattleMons[b].moves[j];u32 lo,hi;
++                if (!SG273AttackRange(b,f,m,&lo,&hi) || !SG287ContactSafe(b,f,m)) return FALSE;
++                modeled=TRUE;
++                if (SG274BeforeFoe(b,f,m)) peak=max(peak,hi);
++            }
++            if (!modeled) return FALSE;
++            direct+=peak;
++        }
++        if (direct>=gBattleMons[f].hp) return FALSE;
++    }
++    return sum>=hp && 2*allyHigh<gBattleMons[ally].hp
++        && SGTacticalPressure(ally,pt)<=allyHigh
++        && (allyCrit<gBattleMons[ally].hp || risk<=1000);
++}
++static bool32 SG303LateReserve(struct Pokemon *mon, enum BattlerId actor, const enum Type types[3])
++{
++    if (!SG276ReserveKnown(mon,actor)) return FALSE;
++    bool32 answer=FALSE;
++    for (u32 f=1;f<4;f+=2)
++    {
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++        {
++            enum Move m=gBattleMons[f].moves[j];
++            if (SGTacticalTypeModifier(GetMoveType(m),types)!=0) return FALSE;
++        }
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (GetMonData(mon,MON_DATA_PP1+j)>=2)
++        {
++            enum Move m=GetMonData(mon,MON_DATA_MOVE1+j);
++            if (SG129Plain(m) && !GetMovePriority(m) && !MoveMakesContact(m)
++                && !MoveIgnoresTargetAbility(m) && SG133StableReserveType(mon,m)
++                && (!GetMoveAccuracy(m)||GetMoveAccuracy(m)==100)
++                && SG131ReserveHit(mon,types,f,m)>=gBattleMons[f].hp) answer=TRUE;
++        }
++    }
++    return answer;
++}
+ static u32 SG129Reserve(enum BattlerId actor)
+ {
+     if ((actor != 0 && actor != 2) || !SGDoubleScope(actor)
+@@ -30226,10 +30310,11 @@
+     }
+     /* Patch155: two individually survivable attacks may together KO.
+      * Retain the old switch path and reject uncertain control alternatives. */
+-    bool32 combined = FALSE;
++    bool32 combined = FALSE, laterCombined=FALSE;
+     if (!lethal)
+     {
+-        if (SGDoubleLiveMask() != 15 || gBattleTurnCounter || gFieldStatuses
++        laterCombined=gBattleTurnCounter && SG303LateCombined(actor);
++        if (SGDoubleLiveMask() != 15 || (gBattleTurnCounter && !laterCombined) || gFieldStatuses
+             || SGTacticalPendingDamage(actor ^ 2)) return PARTY_SIZE;
+         u32 hp = gBattleMons[actor].hp, sum = 0;
+         for (u32 b = 0; b < 4; b++)
+@@ -30286,6 +30371,7 @@
+             || hp < GetMonData(mon, MON_DATA_MAX_HP) / 5 || GetMonData(mon, MON_DATA_STATUS)
+             || (held != ITEM_NONE && !passiveReserve) || GetMonData(mon, MON_DATA_HELD_ITEM_TWO)) continue;
+         enum Type types[3] = {GetSpeciesType(species, 0), GetSpeciesType(species, 1), TYPE_MYSTERY};
++        if (laterCombined && !SG303LateReserve(mon,actor,types)) continue;
+         u32 cost = 0, ko = 0, effective = 0; bool32 viable = TRUE;
+         if (!SG135EntryCost(mon, types, &cost) || cost >= hp) continue;
+         for (enum BattlerId foe = 1; foe < 4; foe += 2)
