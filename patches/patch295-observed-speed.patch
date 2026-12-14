@@ -1,0 +1,153 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -14296,7 +14296,7 @@
+  * move, and uses the other foe's FULL current HP (no speculative chip). */
+ struct SG273Action { enum Move move; enum BattlerId target; u32 low, high; u8 role; int atk, spa; };
+ enum { SG273_ATTACK=1, SG273_SCREEN, SG273_HEAL, SG273_DROP, SG274_GUARD, SG274_REDIRECT };
+-static bool32 SG273ScopeEx(bool32 replacement)
++static bool32 SG273ScopeWithSpeed(bool32 replacement, bool32 observedSlow)
+ {
+     if (SGDoubleLiveMask()!=15 || gBattlersCount!=4 || gAbsentBattlerFlags
+         || !SGDoubleScope(0) || !SGDoubleScope(2) || (!replacement && CountUsablePartyMons(1))
+@@ -14317,7 +14317,9 @@
+             || gBattleStruct->battlerState[b].isFirstTurn==2
+             || (SGTacticalTrait(b,ABILITY_PLUS) && SGTacticalTrait(b^2,ABILITY_PLUS))) return FALSE;
+         for (u32 j=0;j<MAX_MON_ITEMS;j++) if (gBattleMons[b].items[j]!=ITEM_NONE) return FALSE;
+-        for (u32 j=0;j<NUM_BATTLE_STATS;j++) if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE) return FALSE;
++        for (u32 j=0;j<NUM_BATTLE_STATS;j++)
++            if (gBattleMons[b].statStages[j]!=DEFAULT_STAT_STAGE
++                && !(observedSlow && (b&1) && j==STAT_SPEED && gBattleMons[b].statStages[j]<DEFAULT_STAT_STAGE)) return FALSE;
+         if (b&1)
+         {
+             if (gBattleMons[b].hp!=SGTacticalFocusHP(b) || SGTacticalScreenBreaker(b)) return FALSE;
+@@ -14335,6 +14337,7 @@
+     }
+     return TRUE;
+ }
++static bool32 SG273ScopeEx(bool32 replacement) { return SG273ScopeWithSpeed(replacement,FALSE); }
+ static bool32 SG273Scope(void) { return SG273ScopeEx(FALSE); }
+ static bool32 SG273AttackRange(enum BattlerId b, enum BattlerId f, enum Move m, u32 *low, u32 *high)
+ {
+@@ -15648,6 +15651,84 @@
+     return SG286Pressure(f,w);
+ }
+ 
++static bool32 SG295Direct(enum BattlerId h,enum BattlerId f)
++{
++    enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
++    u32 hp=gBattleMons[f].hp;
++    for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        enum Move m=gBattleMons[h].moves[j];
++        if (!SGTacticalMovePPAvailable(h,j) || IsBattleMoveStatus(m) || !SG253Legal(h,m) || !SG274BeforeFoe(h,f,m)) continue;
++        u32 lo,hi;
++        if (SG293SpreadSteps(m))
++        {
++            if (!SG293SpreadRange(h,f,m,&hi) || hi>=hp) return TRUE;
++            continue;
++        }
++        if (SG286DropSteps(m))
++        {
++            if (!SG286DropRange(h,f,m,&hi) || hi>=hp) return TRUE;
++            continue;
++        }
++        if (!SG273AttackRange(h,f,m,&lo,&hi)) return TRUE;
++        u32 normal[SG138_ROLL_COUNT],pw=SGTacticalMovePower(h,f,m);
++        struct SG143Odds o=SG143CritOdds(h,f,m);
++        if (!o.denominator || o.denominator>256 || o.numerator>o.denominator) return TRUE;
++        struct SGTacticalRange r=SG143DamageRollsMode(h,f,m,ht,ft,pw,0,normal,FALSE,FALSE);
++        if (hi>=hp && hi>r.high) return TRUE;
++        if (SG144RiskUnits(100*(SG138KOCount(normal,hp)*(o.denominator-o.numerator)
++            +SG138_ROLL_COUNT*o.numerator),o)>2500) return TRUE;
++    }
++    return FALSE;
++}
++/* Patch293: only the finisher target's drop is required. Charge a miss
++ * against the established 1000bp ceiling; remaining enemy critical damage
++ * must be survivable even if it is not slowed at all. Neither target may
++ * be KO'd by the support critical upper. No future speed or chip credit. */
++static u32 SG295Pair(enum BattlerId h, enum BattlerId f, enum Move help, enum Move attack)
++{
++    enum BattlerId a=h^2,w=f^2;
++    bool32 spread=SG293SpreadSteps(help)!=0;
++    u32 step=spread?SG293SpreadSteps(help):SG286DropSteps(help),hs=SGTacticalEffectiveSpeed(h),as=SGTacticalEffectiveSpeed(a),fs=SGTacticalEffectiveSpeed(f),lo,hi;
++    if (!step || !as || !fs || hs<=max(as,fs) || hs<=SGTacticalEffectiveSpeed(w) || as>=fs
++        || GetConfig(B_RECALC_TURN_AFTER_ACTIONS)<GEN_8 || gBattleMons[f].statStages[STAT_SPEED]<step) return 0;
++    u32 reduced=SGTacticalEffectiveSpeedAtStage(f,gBattleMons[f].statStages[STAT_SPEED]-step);
++    u32 miss=100*(100-min(SG143Accuracy(h,f,help),SGTacticalAccuracy(h,f,help)));
++    if (!reduced || as<=reduced || miss>1000 || !(spread?SG293SpreadRange(h,f,help,&hi):SG286DropRange(h,f,help,&hi)) || hi>=gBattleMons[f].hp
++        || (spread && (!SG293SpreadRange(h,w,help,&hi) || hi>=gBattleMons[w].hp || !SG274BeforeFoe(h,w,help)))
++        || !SG274BeforeFoe(h,f,help) || SGTacticalRecoveryEarly(h,a,help,attack)
++        || !SGTacticalAllyHealSafe(h,a) || !SG273AttackRange(a,f,attack,&lo,&hi)
++        || lo<gBattleMons[f].hp || SG132AdditionalBlock(f,attack) || !SG287ContactSafe(a,f,attack)
++        || SG295Direct(h,f)) return 0;
++    if (SG295Direct(h,w))
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++        {
++            enum Move m=gBattleMons[a].moves[j];
++            if (SGTacticalMovePPAvailable(a,j) && SG273AttackRange(a,f,m,&lo,&hi) && lo>=gBattleMons[f].hp && SG274BeforeFoe(a,f,m)) return 0;
++        }
++    /* Incoming contact cannot change our action order or future cleanup. */
++    for (u32 e=1;e<4;e+=2) for (u32 v=0;v<4;v+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++        if (SGTacticalEnemyMoveAvailable(e,j) && !SG287ContactSafe(e,v,gBattleMons[e].moves[j])) return 0;
++    u32 finish[2]={0};
++    for (u32 b=0;b<4;b+=2) for (u32 j=0;j<MAX_MON_MOVES;j++)
++    {
++        if (!SGTacticalMovePPAvailable(b,j)) continue;
++        enum Move m=gBattleMons[b].moves[j];bool32 known=FALSE;
++        for (u32 q=0;q<4;q++)
++        {
++            struct SG273Action act;
++            if (SG284Read(b,m,q,&act) || ((q&1) && (SG293SpreadRange(b,q,m,&hi) || SG286DropRange(b,q,m,&hi)))) known=TRUE;
++        }
++        if (!known) return 0;
++        if (gBattleMons[b].pp[j]>(m==(b==h?help:attack)) && SG273AttackRange(b,w,m,&lo,&hi)
++            && !SG132AdditionalBlock(w,m) && SG287ContactSafe(b,w,m) && SG274BeforeFoe(b,w,m)) finish[b/2]=max(finish[b/2],lo);
++    }
++    if (finish[0]+finish[1]<gBattleMons[w].hp) return 0;
++    u32 score=SG286Pressure(f,w);
++    /* prefer a proven zero-miss single-target rescue over a spread plan. */
++    return score?score+(miss==0?2000000:0):0;
++}
++
+ static u32 SG294LateSpreadPair(enum BattlerId h,enum BattlerId f,enum Move help,enum Move attack)
+ {
+     enum BattlerId a=h^2,w=f^2;bool32 last=!IsBattlerAlive(w);
+@@ -16700,6 +16781,9 @@
+         bool32 hasSpread=FALSE;
+         for (u32 h=0;h<4;h+=2) for (u32 i=0;i<MAX_MON_MOVES;i++)
+             if (SGTacticalMovePPAvailable(h,i) && SG293SpreadSteps(gBattleMons[h].moves[i])) hasSpread=TRUE;
++        /* Patch295: only already-observed opposing speed reductions may
++         * survive the clean-scope gate in a real later turn. Earlier
++         * planners retain their original scope; no hidden replacements. */
+         if (hasSpread && SG273Scope())
+         {
+             u32 best=0;u8 os=bestSlot,ot=bestTarget;bool32 originalViable=FALSE;
+@@ -16718,6 +16802,27 @@
+             if (originalViable) {bestSlot=os;bestTarget=ot;}
+         }
+     }
++    /* Patch295: observed negative enemy Speed stage in a genuine later
++     * two-live-foe state. Preserve every original clean-scope plan. */
++    if (!sg293EarlierDrop && !screenFound && (forecast || prior) && gBattleTurnCounter
++        && SGDoubleLiveMask()==15 && gChosenActionByBattler[0]!=B_ACTION_SWITCH && gChosenActionByBattler[2]!=B_ACTION_SWITCH
++        && (gBattleMons[1].statStages[STAT_SPEED]<DEFAULT_STAT_STAGE || gBattleMons[3].statStages[STAT_SPEED]<DEFAULT_STAT_STAGE)
++        && SG273ScopeWithSpeed(FALSE,TRUE))
++    {
++        u32 best=0;
++        for (u32 f=1;f<4;f+=2) for (u32 h=0;h<4;h+=2)
++            for (u32 i=0;i<MAX_MON_MOVES;i++) for (u32 j=0;j<MAX_MON_MOVES;j++)
++            {
++                enum Move help=gBattleMons[h].moves[i],attack=gBattleMons[h^2].moves[j];
++                bool32 spread=SG293SpreadSteps(help)!=0;
++                u8 anchor=spread?GetOpposingSideBattler(h):f,mine=battler==h?i:j,mt=battler==h?anchor:f;
++                if ((!spread && !SG286DropSteps(help)) || !SGTacticalMovePPAvailable(h,i) || !SGTacticalMovePPAvailable(h^2,j)
++                    || (r->unusableMask&(1u<<mine)) || !info->currentPp[mine]
++                    || (prior && (prior->move!=(battler==h?attack:help) || prior->target!=(battler==h?f:anchor)))) continue;
++                u32 score=SG295Pair(h,f,help,attack);
++                if (score>best) {best=score;bestSlot=mine;bestTarget=mt;}
++            }
++    }
+     /* Patch294: sole live opposing target, including a revealed final
+      * replacement. All earlier plans precede this fallback. No unseen foe. */
+     if (!sg293EarlierDrop && !screenFound && (forecast || prior)
