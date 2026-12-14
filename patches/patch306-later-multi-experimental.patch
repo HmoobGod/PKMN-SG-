@@ -1,0 +1,79 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -30666,12 +30666,12 @@
+     default: return FALSE;
+     }
+ }
+-static u32 SG305CompetingReserve(enum BattlerId actor)
++static u32 SG306CompetingReserve(enum BattlerId actor, bool32 multi)
+ {
+     enum BattlerId ally=actor^2;
+     const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor),*ar=SGDoubleReceiptFor(ally);
+     struct SGTacticalPlan prior;
+-    if (!r || !ar || !SGDoubleSameContext(actor,r)
++    if ((multi && !gBattleTurnCounter) || !r || !ar || !SGDoubleSameContext(actor,r)
+         || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
+         || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&prior))
+         || gChosenActionByBattler[ally]==B_ACTION_SWITCH || !CountUsablePartyMons(0)
+@@ -30679,12 +30679,15 @@
+         || !SG273Scope() || SG274SplitDirect(actor)) return PARTY_SIZE;
+     bool32 havePrior=SGDoubleTacticalPlan(actor,r,&prior);
+     enum Type at[3],ht[3];GetBattlerTypes(ally,FALSE,at);GetBattlerTypes(actor,FALSE,ht);
+-    u32 answer=0;enum Move onlyAttack=MOVE_NONE;
++    /* Later-only extension: certify ALL available partner attacks as
++     * timely full-current-HP finishes against BOTH revealed foes. Do
++     * not assume the move selected before the native receipt. */
++    u32 answer=0,count=0;enum Move attacks[MAX_MON_MOVES];
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(ally,j))
+     {
+         enum Move m=gBattleMons[ally].moves[j];
+-        if (onlyAttack!=MOVE_NONE || gBattleMons[ally].pp[j]<2) return PARTY_SIZE;
+-        onlyAttack=m;
++        if ((!multi && count) || count>=MAX_MON_MOVES || gBattleMons[ally].pp[j]<2) return PARTY_SIZE;
++        attacks[count++]=m;
+         for (u32 f=1;f<4;f+=2)
+         {
+             u32 lo,hi;
+@@ -30693,7 +30696,13 @@
+             answer|=1u<<f;
+         }
+     }
+-    if (answer!=0xA || onlyAttack==MOVE_NONE || (havePrior && prior.move!=onlyAttack)) return PARTY_SIZE;
++    if (answer!=0xA || !count || (multi && count<2)) return PARTY_SIZE;
++    u32 needed=(1u<<count)-1;
++    if (havePrior)
++    {
++        needed=0;for (u32 k=0;k<count;k++) if (prior.move==attacks[k]) needed|=1u<<k;
++        if (!needed) return PARTY_SIZE;
++    }
+     for (u32 f=1;f<4;f+=2)
+     {
+         if (SG274DirectAlternative(actor,f) || SGTacticalTrait(f,ABILITY_SHADOW_TAG)
+@@ -30721,9 +30730,14 @@
+             if (a.role==SG273_ATTACK) continue;
+             if (a.role!=SG273_DROP) return PARTY_SIZE;
+             if (havePrior && prior.target!=(f^2)) continue;
+-            if (!SG273ActionRead(ally,onlyAttack,f^2,&b,FALSE)) continue;
+-            acts[actor/2]=a;acts[ally/2]=b;
+-            if (SG273Pair(acts,FALSE)) pair=TRUE;
++            u32 certified=0;
++            for (u32 k=0;k<count;k++) if (needed&(1u<<k))
++            {
++                if (!SG273ActionRead(ally,attacks[k],f^2,&b,FALSE)) continue;
++                acts[actor/2]=a;acts[ally/2]=b;
++                if (SG273Pair(acts,FALSE)) certified|=1u<<k;
++            }
++            if (certified==needed) pair=TRUE;
+         }
+         if (!modeled) return PARTY_SIZE;
+     }
+@@ -30760,7 +30774,8 @@
+ static u32 SG276Reserve(enum BattlerId b)
+ {
+     u32 slot=SG129Reserve(b);if (slot<PARTY_SIZE) return slot;
+-    slot=SG276CertifiedReserve(b);return slot<PARTY_SIZE?slot:SG305CompetingReserve(b);
++    slot=SG276CertifiedReserve(b);if (slot<PARTY_SIZE) return slot;
++    slot=SG306CompetingReserve(b,FALSE);return slot<PARTY_SIZE?slot:SG306CompetingReserve(b,TRUE);
+ }
+ 
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
