@@ -1,0 +1,120 @@
+--- a/src/battle_util.c
++++ b/src/battle_util.c
+@@ -30651,9 +30651,116 @@
+     }
+     return best;
+ }
++/* Patch305: compare a certified active stat-drop/KO pair against a
++ * typing-immune withdrawal. Both other owned Pokemon must take no damage
++ * from every available foe move. The partner has its own full-HP answer
++ * to either foe; preserve exact partner receipts and all old switch paths.
++ * No hidden targets, switch-in effects, healing or future chip credited. */
++static bool32 SG305QuietReserveTrait(enum Ability a)
++{
++    switch (a)
++    {
++    case ABILITY_NONE: case ABILITY_SAND_VEIL: case ABILITY_STRONG_JAW:
++    case ABILITY_BATTLE_ARMOR: case ABILITY_SHELL_ARMOR: case ABILITY_MARVEL_SCALE:
++    case ABILITY_UNSTOPPABLE: case ABILITY_GUTS: return TRUE;
++    default: return FALSE;
++    }
++}
++static u32 SG305CompetingReserve(enum BattlerId actor)
++{
++    enum BattlerId ally=actor^2;
++    const struct SGDoubleReceipt *r=SGDoubleReceiptFor(actor),*ar=SGDoubleReceiptFor(ally);
++    struct SGTacticalPlan prior;
++    if (!r || !ar || !SGDoubleSameContext(actor,r)
++        || (r->phase!=SG_RECEIPT_FIGHT && r->phase!=SG_RECEIPT_SWITCH)
++        || (ar->phase==SG_RECEIPT_MANUAL && !SGDoubleTacticalPlan(actor,r,&prior))
++        || gChosenActionByBattler[ally]==B_ACTION_SWITCH || !CountUsablePartyMons(0)
++        || !CanBattlerEscape(actor) || (B_FLAG_INVERSE_BATTLE && FlagGet(B_FLAG_INVERSE_BATTLE))
++        || !SG273Scope() || SG274SplitDirect(actor)) return PARTY_SIZE;
++    bool32 havePrior=SGDoubleTacticalPlan(actor,r,&prior);
++    enum Type at[3],ht[3];GetBattlerTypes(ally,FALSE,at);GetBattlerTypes(actor,FALSE,ht);
++    u32 answer=0;enum Move onlyAttack=MOVE_NONE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(ally,j))
++    {
++        enum Move m=gBattleMons[ally].moves[j];
++        if (onlyAttack!=MOVE_NONE || gBattleMons[ally].pp[j]<2) return PARTY_SIZE;
++        onlyAttack=m;
++        for (u32 f=1;f<4;f+=2)
++        {
++            u32 lo,hi;
++            if (!SG273AttackRange(ally,f,m,&lo,&hi) || lo<gBattleMons[f].hp
++                || !SG274BeforeFoe(ally,f,m)) return PARTY_SIZE;
++            answer|=1u<<f;
++        }
++    }
++    if (answer!=0xA || onlyAttack==MOVE_NONE || (havePrior && prior.move!=onlyAttack)) return PARTY_SIZE;
++    for (u32 f=1;f<4;f+=2)
++    {
++        if (SG274DirectAlternative(actor,f) || SGTacticalTrait(f,ABILITY_SHADOW_TAG)
++            || SGTacticalTrait(f,ABILITY_ARENA_TRAP) || SGTacticalTrait(f,ABILITY_MAGNET_PULL)
++            || SGTacticalTrait(f,ABILITY_PRESSURE) || SGTacticalTrait(f,ABILITY_MOLD_BREAKER)
++            || SGTacticalTrait(f,ABILITY_TERAVOLT) || SGTacticalTrait(f,ABILITY_TURBOBLAZE)) return PARTY_SIZE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j))
++        {
++            enum Move m=gBattleMons[f].moves[j];
++            if (!GetMovePower(m) || MoveMakesContact(m) || MoveIgnoresTypeIfFlyingAndUngrounded(m)
++                || SGTacticalMovePower(f,actor,m)!=GetMovePower(m) || SG143Accuracy(f,actor,m)!=100
++                || SG143Accuracy(f,ally,m)!=100 || SGTacticalRedirectRisk(f,actor,m) || SGTacticalRedirectRisk(f,ally,m)
++                || SGTacticalTypeModifier(GetMoveType(m),at)!=0 || !SGTacticalTypeModifier(GetMoveType(m),ht)) return PARTY_SIZE;
++        }
++    }
++    bool32 pair=FALSE;
++    for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(actor,j))
++    {
++        enum Move m=gBattleMons[actor].moves[j];bool32 modeled=FALSE;
++        for (u32 f=1;f<4;f+=2)
++        {
++            struct SG273Action a,b,acts[2];
++            if (!SG273ActionRead(actor,m,f,&a,FALSE)) continue;
++            modeled=TRUE;
++            if (a.role==SG273_ATTACK) continue;
++            if (a.role!=SG273_DROP) return PARTY_SIZE;
++            if (havePrior && prior.target!=(f^2)) continue;
++            if (!SG273ActionRead(ally,onlyAttack,f^2,&b,FALSE)) continue;
++            acts[actor/2]=a;acts[ally/2]=b;
++            if (SG273Pair(acts,FALSE)) pair=TRUE;
++        }
++        if (!modeled) return PARTY_SIZE;
++    }
++    if (!pair) return PARTY_SIZE;
++    u32 best=PARTY_SIZE,bestHP=0;
++    for (u32 slot=0;slot<PARTY_SIZE;slot++)
++    {
++        if (slot==gBattlerPartyIndexes[0] || slot==gBattlerPartyIndexes[2]) continue;
++        struct Pokemon *mon=&gPlayerParty[slot];u32 sp=GetMonData(mon,MON_DATA_SPECIES),hp=GetMonData(mon,MON_DATA_HP);
++        if (!sp || sp>=NUM_SPECIES || !hp || hp<GetMonData(mon,MON_DATA_MAX_HP)/5
++            || GetMonData(mon,MON_DATA_IS_EGG) || GetMonData(mon,MON_DATA_STATUS)
++            || GetMonData(mon,MON_DATA_HELD_ITEM) || GetMonData(mon,MON_DATA_HELD_ITEM_TWO)
++            || !SG276ReserveKnown(mon,actor) || !SG305QuietReserveTrait(GetMonAbility(mon))) continue;
++        bool32 quiet=TRUE;u32 lv=GetMonData(mon,MON_DATA_LEVEL);
++        for (u32 i=1;i<=MAX_MON_INNATES;i++) if (IsInnateUnlockedByLevel(i,lv)
++            && !SG305QuietReserveTrait(GetSpeciesInnate(sp,i))) quiet=FALSE;
++        if (!quiet) continue;
++        enum Type types[3]={GetSpeciesType(sp,0),GetSpeciesType(sp,1),TYPE_MYSTERY};
++        u32 entry=0;if (!SG135EntryCost(mon,types,&entry) || entry || !SG303LateReserve(mon,actor,types)) continue;
++        u32 fullAnswers=0;
++        for (u32 f=1;f<4;f+=2) for (u32 j=0;j<MAX_MON_MOVES;j++) if (GetMonData(mon,MON_DATA_PP1+j)>=2)
++        {
++            enum Move m=GetMonData(mon,MON_DATA_MOVE1+j);
++            if (SG129Plain(m) && !GetMovePriority(m) && !MoveMakesContact(m) && !GetMoveAdditionalEffectCount(m)
++                && !MoveIgnoresTargetAbility(m) && !IsSoundMove(m) && !IsZMove(m) && !IsMaxMove(m)
++                && SG133StableReserveType(mon,m) && (!GetMoveAccuracy(m)||GetMoveAccuracy(m)==100)
++                && SG131ReserveHit(mon,types,f,m)>=gBattleMons[f].hp) fullAnswers|=1u<<f;
++        }
++        if (fullAnswers!=0xA) continue;
++        if (best==PARTY_SIZE || hp>bestHP) {best=slot;bestHP=hp;}
++    }
++    return best;
++}
+ static u32 SG276Reserve(enum BattlerId b)
+ {
+-    u32 slot=SG129Reserve(b);return slot<PARTY_SIZE?slot:SG276CertifiedReserve(b);
++    u32 slot=SG129Reserve(b);if (slot<PARTY_SIZE) return slot;
++    slot=SG276CertifiedReserve(b);return slot<PARTY_SIZE?slot:SG305CompetingReserve(b);
+ }
+ 
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
