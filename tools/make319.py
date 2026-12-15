@@ -50,7 +50,7 @@ new='''/* Full-HP opening rescue for a verified burn-capable special threat.
  * All earlier selectors retain priority. All attacks are ordinary special,
  * so possible burn cannot lower their damage. Charge full native burn
  * residual every budgeted round, even when Water Veil would prevent it.
- * With no independent solo answer, charge THREE full rounds instead of
+ * With no independent ACTIVE ALLY solo answer, charge THREE rounds instead of
  * two: the entry turn spends one action, each foe has a combined answer.
  * No future selected targets, chip, order, crit or residual credit. */
 static u32 SG319OpeningReserve(enum BattlerId actor)
@@ -160,7 +160,9 @@ static u32 SG319OpeningReserve(enum BattlerId actor)
                     hit=max(hit,SG319ReserveHit(mon,types,f,m));
             }
             if (!hit || hit+allyLow[f]<gBattleMons[f].hp) allowed=FALSE;
-            if (max(hit,allyLow[f])>=gBattleMons[f].hp) solo|=1u<<f;
+            /* The reserve cannot act during its entry turn. Only an independent
+             * ally solo answer makes a two-round cleanup feasible. */
+            if (allyLow[f]>=gBattleMons[f].hp) solo|=1u<<f;
         }
         u32 rounds=solo?2:3;
         /* Both independent budgets assume all revealed enemy hits are
