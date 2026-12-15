@@ -10,13 +10,9 @@ f=f.replace('u32 cost=(v==h?remaining:2*remaining)+precaution;','''/* All remain
         u32 cost=(v==h?2*remaining:remaining)+precaution;''').replace('if (v==h && remaining && 2*remaining+precaution>=hp)','if (v==a && remaining && 2*remaining+precaution>=hp)')
 s=s[:b]+'''/* Patch314 experimental: first-use Follow Me and timely partner KO.
  * Same full-current-HP cleanup and critical/legality/bypass guards as313.
- * Count redirected attacks against the helper; never assume later redirection. */
-'''+f+s[b:]
+ * Count redirected attacks against the helper; never assume later redirection. */\n'''+f+s[b:]
 old='u32 score=SG313GuardPair(pair,reserves);';assert s.count(old)==1
 a=s.index('            /* Preserve all earlier replacement-aware pairs,');b=s.index('            if (best) goto sg137_selected;',a);block=s[a:b]
 assert old in block
 s=s[:b]+'''            /* No existing guard pair may be displaced by redirection. */
-            if (!best)
-            {
-'''+block.replace('SG313GuardPair','SG314RedirectPair')+'''            }
-'''+s[b:];o.write_text(s)
+            if (!best)\n            {\n'''+block.replace('SG313GuardPair','SG314RedirectPair')+'''            }\n'''+s[b:];o.write_text(s)
