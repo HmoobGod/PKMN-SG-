@@ -1,7 +1,7 @@
 """Experimental adaptive first-midbattle damaging mitigation; accepted339 only."""
 from pathlib import Path
 import hashlib,sys
-src,out=map(Path,sys.argv[1]);raw=src.read_bytes()
+src,out=map(Path,sys.argv[1:]);raw=src.read_bytes()
 assert hashlib.sha256(raw).hexdigest()=='ceaeb039732302a410a5c419c9fb54e89d80a092c0a966da4ce9a97e94d29795'
 s=raw.decode()
 code=r'''
