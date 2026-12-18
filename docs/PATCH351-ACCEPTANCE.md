@@ -1,0 +1,7 @@
+# Patch351 — recovery after a doubles partner faints
+
+Chikorita used Giga Drain after Gible fainted. Against paired Walrein, seven drains restored 208 HP. Chikorita defeated the last Walrein and retained 126 HP. Previously Chikorita fainted while the remaining Walrein had 325 HP. Allied PP increased from eight at the earlier stop to thirteen. Against Walrein and Sealeo, two drains restored 54 HP. Chikorita retained 139 HP instead of 58 and defeated the last foe one turn sooner using one less allied PP. Gible's preceding attacks and faint matched both parents.
+
+Both cases still stop before a native victory receipt. Screenshots show the final faint message at the sampled endpoint. No acknowledgment was sent. The suite remains 47 wins and 15 holds. The other 60 matched gameplay, and manual override passed. The rule requires a confirmed absent, fainted partner, no reserves, unchanged noncontact damage-dominance checks and survival against all opposing critical hits before any recovery credit. Old Seel remains unresolved. Late Sandshrew/Magmar remains conditional.
+
+Controlled lab only. ROM 97.22%, EWRAM 97.52%, IWRAM 73.72%. Verified private download against 890 files. Archive 8de6ab62faf4f60082101b8a3dcfb4a07ef9b1881c9d408dd1246eebe63ab9c0. Manifest 8669cea9c869719fdb37a44de2acaac8874a0b02db7ab9631d903663c0e54493. Inventory 49fe28de7c55137631e3cb8f46763fe221271261a2ad01b1f7bf88e048efa236.
