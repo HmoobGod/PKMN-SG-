@@ -1,0 +1,199 @@
+--- a/battle_util353.c
++++ b/battle_util353.c
+@@ -34486,14 +34486,17 @@
+     d=(3*d+1)/2; /* budget STAB even if unavailable */
+     return (d*(u32)SGTacticalTypeModifier(TYPE_WATER,types)+4095)/4096+4;
+ }
+-static u32 SG346Cover(enum BattlerId h)
++static u32 SG346Cover(enum BattlerId h, bool32 rescue)
+ {
+     enum BattlerId a=h^2;
+     u32 live=SGDoubleLiveMask();
+     bool32 lastFoe=live==7 || live==13;
+     bool32 spread=!lastFoe && SG331PlainSpread(a,gLastMoves[a]);
+-    bool32 iceCover=live==15 && !spread
+-        && (SGTacticalTrait(1,ABILITY_ICE_SCALES) || SGTacticalTrait(3,ABILITY_ICE_SCALES));
++    /* Reassess after two turns. No KO, healing or target prediction
++     * reduces the independent critical ceiling on entry or followup. */
++    if (rescue && (live!=15 || !gBattleTurnCounter)) return PARTY_SIZE;
++    bool32 iceCover=rescue || (live==15 && !spread
++        && (SGTacticalTrait(1,ABILITY_ICE_SCALES) || SGTacticalTrait(3,ABILITY_ICE_SCALES)));
+     if (!gBattleTurnCounter || (lastFoe ? gAbsentBattlerFlags!=(15^live) : (live!=15 || gAbsentBattlerFlags))
+         || (!spread && gBattleMons[h].hp>=gBattleMons[h].maxHP) || CountUsablePartyMons(0)!=1
+         || gChosenActionByBattler[a]==B_ACTION_SWITCH) return PARTY_SIZE;
+@@ -34514,7 +34517,7 @@
+                 && !(spread && b==a && SG331Quiet(b,h,gBattleMons[b].innates[i])) && !(lastFoe && (b&1) && gBattleMons[b].innates[i]==ABILITY_ICE_SCALES)) return PARTY_SIZE;
+     }
+     enum Type ht[3],at[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(a,FALSE,at);
+-    if (SGTacticalTypeModifier(TYPE_WATER,ht)<(lastFoe?4096:4097) || (!spread && SGTacticalTypeModifier(TYPE_WATER,at)>2048)) return PARTY_SIZE;
++    if (SGTacticalTypeModifier(TYPE_WATER,ht)<((lastFoe || rescue)?4096:4097) || (!spread && SGTacticalTypeModifier(TYPE_WATER,at)>2048)) return PARTY_SIZE;
+     enum Move support=MOVE_NONE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(a,j)) {
+         enum Move m=gBattleMons[a].moves[j];
+@@ -34537,7 +34540,7 @@
+             high=SGTacticalDamageRange(a,f,support,at,ft).high;
+         }
+         if ((!spread && !SG273AttackRange(a,f,support,&low[f],&high)) || SG132AdditionalBlock(f,support)
+-            || (!lastFoe && !SG274BeforeFoe(a,f,support)) || low[f]<=2) return PARTY_SIZE;
++            || (!rescue && !lastFoe && !SG274BeforeFoe(a,f,support)) || low[f]<=2) return PARTY_SIZE;
+         low[f]-=2;
+         if ((iceCover || lastFoe) && SGTacticalTrait(f,ABILITY_ICE_SCALES)) {low[f]/=2; high=(high+1)/2+2;}
+         for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j)) {
+@@ -34576,7 +34579,11 @@
+             finish=TRUE;
+         } else if (peak+high+4>=gBattleMons[f].hp) return PARTY_SIZE;
+     }
+-    if (spread ? (finish || actorPressure<gBattleMons[h].hp || cost+extraCost>=gBattleMons[a].hp || ar->phase==SG_RECEIPT_MANUAL)
++    if (rescue) {
++        if (finish || actorPressure<gBattleMons[h].hp
++            || 2*cost>=gBattleMons[a].hp
++            || (ar->phase==SG_RECEIPT_MANUAL && prior.move!=support)) return PARTY_SIZE;
++    } else if (spread ? (finish || actorPressure<gBattleMons[h].hp || cost+extraCost>=gBattleMons[a].hp || ar->phase==SG_RECEIPT_MANUAL)
+                : (!danger || (!lastFoe && !finish) || (lastFoe && finish) || (!iceCover && 2*cost>=gBattleMons[a].hp))) return PARTY_SIZE;
+     for (u32 i=0;i<PARTY_SIZE;i++) {
+         if (i==gBattlerPartyIndexes[0] || i==gBattlerPartyIndexes[2]) continue;
+@@ -34612,6 +34619,12 @@
+              * charging two critical hits against each continuing ally. */
+             if (damage<=2) return PARTY_SIZE;
+             u32 damageFloor=damage-2;
++            if (rescue) {
++                /* Keep meaningful progress against either target, even
++                 * if both foes survive the forecast horizon. */
++                if (damageFloor+low[f]<gBattleMons[f].hp/5) return PARTY_SIZE;
++                continue;
++            }
+             if (iceCover) {
+                 /* The continuing ally must have already chosen the certain
+                  * knockout. It acts before either opponent at equal priority. */
+@@ -34658,6 +34671,10 @@
+                     || finishFloor+damageFloor+low[f]<gBattleMons[f].hp) return PARTY_SIZE;
+             }
+         }
++        if (rescue) {
++            if (2*spent<hp && spent<actorPressure) return i;
++            continue;
++        }
+         if (iceCover || (spread ? spent+extraSpent : 2*spent)<hp) return i;
+     }
+     return PARTY_SIZE;
+@@ -34788,6 +34805,109 @@
+     return PARTY_SIZE;
+ }
+ 
++/* Predict an opening double focus before damage. Budget each attacker
++ * independently against both possible recipients. Neither a future screen
++ * nor a particular partner choice reduces entry risk. */
++static u32 SGOpeningPairCover(enum BattlerId actor)
++{
++    enum BattlerId ally=actor^2;
++    if (gBattleTurnCounter || SGDoubleLiveMask()!=15 || gAbsentBattlerFlags
++        || CountUsablePartyMons(0)!=1 || !CanBattlerEscape(actor)
++        || gChosenActionByBattler[ally]==B_ACTION_SWITCH
++        || !SG331ScopeMode(ally,13) || !SG331EnemyScope()) return PARTY_SIZE;
++    for (u32 b=0;b<4;b++) {
++        if (!SG352Quiet(b,ally,gBattleMons[b].ability)) return PARTY_SIZE;
++        for (u32 i=0;i<ARRAY_COUNT(gBattleMons[b].innates);i++)
++            if (!SG352Quiet(b,ally,gBattleMons[b].innates[i])) return PARTY_SIZE;
++    }
++    bool32 spread=FALSE, plain=FALSE;
++    for (u32 i=0;i<MAX_MON_MOVES;i++) {
++        if (SGTacticalMovePPAvailable(actor,i)) {
++            enum Move m=gBattleMons[actor].moves[i];
++            if (!SG342Plain(actor,m,FALSE,FALSE,TRUE) || !SG253Legal(actor,m)) return PARTY_SIZE;
++            plain=TRUE;
++        }
++        if (SGTacticalMovePPAvailable(ally,i)) {
++            enum Move m=gBattleMons[ally].moves[i];
++            if (SG331PlainSpread(ally,m) && SG253Legal(ally,m)) spread=TRUE;
++            else if (GetMoveEffect(m)!=EFFECT_LIGHT_SCREEN) return PARTY_SIZE;
++        }
++    }
++    if (!spread || !plain) return PARTY_SIZE;
++    enum Type at[3],pt[3];GetBattlerTypes(actor,FALSE,at);GetBattlerTypes(ally,FALSE,pt);
++    u32 danger=0,partner=0;
++    enum Move attacks[4]={0};
++    for (u32 f=1;f<4;f+=2) {
++        if (SGTacticalEffectiveSpeed(f)<=SGTacticalEffectiveSpeed(actor)) return PARTY_SIZE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j)) {
++            enum Move m=gBattleMons[f].moves[j];
++            if (attacks[f] || GetMoveType(m)!=TYPE_ROCK || GetMoveAccuracy(m)!=100
++                || IsWindMove(m) || IsSlicingMove(m) || !SG326Plain(f,m,FALSE)
++                || SGTacticalEnemyPower(f,m,TYPE_ROCK,GetMovePower(m))!=GetMovePower(m)) return PARTY_SIZE;
++            attacks[f]=m;
++        }
++        if (!attacks[f]) return PARTY_SIZE;
++        enum Type ft[3];GetBattlerTypes(f,FALSE,ft);
++        danger+=SG143DamageRollsMode(f,actor,attacks[f],ft,at,GetMovePower(attacks[f]),0,NULL,FALSE,FALSE).high;
++        partner+=max(SG352RockBound(f,attacks[f],SGTacticalStat(ally,STAT_SPDEF),pt),
++                     SG143DamageRollsMode(f,ally,attacks[f],ft,pt,GetMovePower(attacks[f]),0,NULL,TRUE,FALSE).high+4);
++    }
++    if (danger<gBattleMons[actor].hp || partner>=gBattleMons[ally].hp) return PARTY_SIZE;
++    for (u32 slot=0;slot<PARTY_SIZE;slot++) {
++        if (slot==gBattlerPartyIndexes[actor] || slot==gBattlerPartyIndexes[ally]) continue;
++        struct Pokemon *reserve=&gPlayerParty[slot];
++        u32 species=GetMonData(reserve,MON_DATA_SPECIES);
++        u32 hp=GetMonData(reserve,MON_DATA_HP), level=GetMonData(reserve,MON_DATA_LEVEL);
++        if (!species || species>=NUM_SPECIES || !hp || GetMonData(reserve,MON_DATA_IS_EGG)
++            || hp!=GetMonData(reserve,MON_DATA_MAX_HP) || GetMonData(reserve,MON_DATA_STATUS)
++            || GetMonData(reserve,MON_DATA_HELD_ITEM) || GetMonData(reserve,MON_DATA_HELD_ITEM_TWO)
++            || !SG346Quiet(GetMonAbility(reserve))
++            || GetMonData(reserve,MON_DATA_SPEED)<=SGTacticalEffectiveSpeed(ally)) continue;
++        for (u32 i=1;i<=MAX_MON_INNATES;i++) if (IsInnateUnlockedByLevel(i,level)) {
++            enum Ability trait=GetSpeciesInnate(species,i);
++            if (!SG346Quiet(trait) && trait!=ABILITY_DRAGON_SOUL && trait!=ABILITY_STAKEOUT
++                && trait!=ABILITY_EFFECT_SPORE) return PARTY_SIZE;
++        }
++        enum Type types[3]={GetSpeciesType(species,0),GetSpeciesType(species,1),TYPE_MYSTERY};
++        u32 entry=0;
++        if (!SG135EntryCost(reserve,types,&entry) || entry
++            || SGTacticalTypeModifier(TYPE_ROCK,types)>2048)
++            continue;
++        enum Move finish=MOVE_NONE;
++        for (u32 i=0;i<MAX_MON_MOVES;i++) if (GetMonData(reserve,MON_DATA_PP1+i)) {
++            enum Move move=GetMonData(reserve,MON_DATA_MOVE1+i);
++            /* An ordinary direct Grass hit. Secondary effects receive no
++             * credit because direct damage alone must end the fight. */
++            if (finish || !SG129Plain(move) || !IsBattleMoveSpecial(move) || GetMoveType(move)!=TYPE_GRASS
++                || GetMovePriority(move) || MoveMakesContact(move) || IsWindMove(move) || IsSlicingMove(move)
++                || IsSoundMove(move) || MoveIgnoresTargetAbility(move) || IsZMove(move) || IsMaxMove(move)
++                || (GetMoveAccuracy(move) && GetMoveAccuracy(move)!=100)
++                || !SG133StableReserveType(reserve,move)) return PARTY_SIZE;
++            for (u32 j=0;j<GetMoveAdditionalEffectCount(move);j++) {
++                const struct AdditionalEffect *effect=GetMoveAdditionalEffectById(move,j);
++                if (effect->moveEffect!=MOVE_EFFECT_SP_DEF_MINUS_1 || effect->preAttackEffect)
++                    return PARTY_SIZE;
++            }
++            finish=move;
++        }
++
++        if (!finish) continue;
++        bool32 enough=FALSE;
++        for (u32 j=0;j<MAX_MON_MOVES;j++)
++            if (GetMonData(reserve,MON_DATA_MOVE1+j)==finish && GetMonData(reserve,MON_DATA_PP1+j)>=4) enough=TRUE;
++        if (!enough) continue;
++        u32 spent=0;
++        for (u32 f=1;f<4;f+=2) {
++            spent+=SG352RockBound(f,attacks[f],GetMonData(reserve,MON_DATA_SPDEF),types);
++            if (2*SG320ReserveHit(reserve,types,f,finish)<gBattleMons[f].hp+4) return PARTY_SIZE;
++        }
++        /* Reassess at the next decision. On entry both recipients must
++         * independently withstand both critical hits. Require additional
++         * reserve headroom for a normal volley without relying on speed. */
++        if (spent<hp && spent<danger && 5*spent<3*hp) return slot;
++    }
++    return PARTY_SIZE;
++}
+ static u32 SG276Reserve(enum BattlerId b)
+ {
+     u32 slot=SG129Reserve(b);if (slot<PARTY_SIZE) return slot;
+@@ -34806,7 +34926,9 @@
+     slot=SG323OpeningReserve(b);if (slot<PARTY_SIZE) return slot;
+     slot=SG324GhostReserve(b);if (slot<PARTY_SIZE) return slot;
+     slot=SG325DarkReserve(b);if (slot<PARTY_SIZE) return slot;
+-    slot=SG346Cover(b);return slot<PARTY_SIZE?slot:SG352FastCover(b);
++    slot=SG346Cover(b,FALSE);if (slot<PARTY_SIZE) return slot;
++    slot=SG352FastCover(b);if (slot<PARTY_SIZE) return slot;
++    slot=SG346Cover(b,TRUE);return slot<PARTY_SIZE?slot:SGOpeningPairCover(b);
+ }
+ 
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
