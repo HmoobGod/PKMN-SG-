@@ -3,7 +3,7 @@ import concurrent.futures,json,sys
 from pathlib import Path
 P=Path(__file__).resolve().parent
 def read(f):return json.loads(f.read_text())
-controls={k:('final6b',v) for k,v in read('final6b/extra/results.json').items()}
+controls={k:('final6b',v) for k,v in read(P/'final6b/extra/results.json').items()}
 assert __debug__ and len(controls)==18
 def job(k):
  g,v=controls[k]
