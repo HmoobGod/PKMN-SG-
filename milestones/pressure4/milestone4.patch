@@ -1,0 +1,150 @@
+--- a/battle_util.c
++++ b/battle_util.c
+@@ -17817,9 +17817,49 @@
+  * Upgrade an ordinary physical hit only if the minimum contact drain roll
+  * beats the best ordinary roll on BOTH targets. Never budget healing or
+  * assume that the attacker survives a faster foe. */
+-static bool32 SGM3PressureUpgrade(enum BattlerId h,enum BattlerId f,enum Move old,enum Move m)
++/* Against a paired special wall, a stronger same-type hit can shorten
++ * exposure on every turn. Never count a heal before damage resolves. */
++static bool32 SGM4Sustain(enum BattlerId h, enum BattlerId f, enum Move old, enum Move m)
+ {
+     if ((f!=1 && f!=3) || SGDoubleLiveMask()!=15 || gAbsentBattlerFlags
++        || GetMoveEffect(m)!=EFFECT_ABSORB || !IsBattleMoveSpecial(m)
++        || GetMoveTarget(m)!=TARGET_SELECTED || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED
++        || GetMovePriority(m) || GetMoveAccuracy(m)!=100 || GetMoveCriticalHitStage(m)
++        || IsSlicingMove(m) || IsSoundMove(m) || IsWindMove(m) || GetMoveAdditionalEffectCount(m)
++        || GetMoveStrikeCount(m)>1 || MoveIgnoresTargetAbility(m) || MoveIgnoresTypeIfFlyingAndUngrounded(m)
++        || MoveIgnoresProtect(m) || IsZMove(m) || IsMaxMove(m) || !SG133StableActiveType(h,m)
++        || !SG253Legal(h,m) || IsHealBlockPreventingMove(h,m)
++        || !SG342Plain(h,old,FALSE,TRUE,FALSE) || GetMoveType(old)!=GetMoveType(m)
++        || GetMovePower(old)>=GetMovePower(m) || GetMoveCriticalHitStage(old)
++        || !SGTacticalTrait(1,ABILITY_ICE_SCALES) || !SGTacticalTrait(3,ABILITY_ICE_SCALES)
++        || !SG331ScopeMode(h,9) || !SG331EnemyScope()) return FALSE;
++    /* Only spend PP for fast, high-return recovery before either incoming hit. */
++    if (!MoveMakesContact(m) || GetMoveType(m)!=TYPE_FAIRY || GetMoveAbsorbPercentage(m)!=75
++        || !SG274BeforeFoe(h,1,m) || !SG274BeforeFoe(h,3,m)) return FALSE;
++    for (u32 e=1;e<4;e+=2) {
++        for (u32 j=0;j<=ARRAY_COUNT(gBattleMons[e].innates);j++) {
++            enum Ability t=j?gBattleMons[e].innates[j-1]:gBattleMons[e].ability;
++            if (t!=ABILITY_NONE && t!=ABILITY_THICK_FAT && t!=ABILITY_SLUSH_RUSH
++                && t!=ABILITY_WATER_VEIL && t!=ABILITY_ICE_SCALES) return FALSE;
++        }
++        if (!SGTacticalReachable(h,e,m) || SGTacticalRedirectRisk(h,e,m)
++            || SGTacticalAccuracy(h,e,m)!=100 || SG143Accuracy(h,e,m)!=100
++            || SG132AdditionalBlock(e,m) || SGTacticalAttackCost(h,e,m,gBattleMons[e].hp)
++            || SGTacticalMovePower(h,e,m)!=GetMovePower(m)
++            || SGTacticalMovePower(h,e,old)!=GetMovePower(old)) return FALSE;
++    }
++    enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
++    struct SGTacticalRange prev=SGTacticalDamageRange(h,f,old,ht,ft);
++    return prev.high && prev.high/2+2<gBattleMons[f].hp;
++}
++static bool32 SGM3PressureUpgrade(enum BattlerId h,enum BattlerId f,enum Move old,enum Move m)
++{
++    /* The partner is still alive. Keep the last threat under physical
++     * pressure when it resists the only available spread attack. */
++    bool32 cleanup=(f==1 || f==3) && gBattleTurnCounter && SGDoubleLiveMask()==(5|(1u<<f))
++        && gAbsentBattlerFlags==(1u<<(f^2)) && !gBattleMons[f^2].hp
++        && gBattleMons[h].hp<gBattleMons[h].maxHP && SGTacticalTrait(f,ABILITY_ICE_SCALES);
++    if ((f!=1 && f!=3) || (!cleanup && (SGDoubleLiveMask()!=15 || gAbsentBattlerFlags))
+         || GetMoveEffect(m)!=EFFECT_ABSORB || !IsBattleMovePhysical(m)
+         || !MoveMakesContact(m) || GetMoveTarget(m)!=TARGET_SELECTED
+         || GetBattlerMoveTargetType(h,m)!=TARGET_SELECTED || GetMovePriority(m)
+@@ -17831,8 +17871,11 @@
+         || IsHealBlockPreventingMove(h,m) || !SG253Legal(h,m)
+         || !SG342Plain(h,old,FALSE,FALSE,TRUE) || GetMoveCriticalHitStage(old)
+         || GetMoveType(old)!=TYPE_NORMAL || (IsSlicingMove(old) && SGTacticalTrait(h,ABILITY_SHARPNESS))
+-        || !SG331ScopeMode(h,10) || !SG331EnemyScope()) return FALSE;
++        || (CountUsablePartyMons(0) ?
++            (CountUsablePartyMons(0)!=1 || (!cleanup && (!SGTacticalTrait(1,ABILITY_ICE_SCALES) || !SGTacticalTrait(3,ABILITY_ICE_SCALES))) || gChosenActionByBattler[h^2]==B_ACTION_SWITCH
++             || !SG331ScopeMode(h,14)) : !SG331ScopeMode(h,10)) || !SG331EnemyScope()) return FALSE;
+     for (u32 b=0;b<4;b++) for (u32 i=0;i<=ARRAY_COUNT(gBattleMons[b].innates);i++) {
++        if (cleanup && b==(f^2)) continue;
+         enum Ability t=i?gBattleMons[b].innates[i-1]:gBattleMons[b].ability;
+         if (t==ABILITY_NONE) continue;
+         if (b==h ? !SG343PhysicalQuiet(t) : (b&1)
+@@ -17849,6 +17892,7 @@
+     enum Type ht[3];GetBattlerTypes(h,FALSE,ht);
+     u32 pressure=0;
+     for (u32 e=1;e<4;e+=2) {
++        if (cleanup && e!=f) continue;
+         enum Type et[3];GetBattlerTypes(e,FALSE,et);
+         if (gSpecialStatuses[e].distortedTypeMatchups || gSpecialStatuses[h].distortedTypeMatchups
+             || SG132AdditionalBlock(e,m) || SGTacticalRedirectRisk(h,e,m)
+@@ -17866,7 +17910,7 @@
+         }
+         pressure+=worst;
+     }
+-    return 2*pressure>=gBattleMons[h].hp;
++    return (cleanup && !CountUsablePartyMons(0) ? 3 : 2)*pressure>=gBattleMons[h].hp;
+ }
+ 
+ 
+@@ -19042,8 +19086,26 @@
+         for (u32 i=0;i<MAX_MON_MOVES;i++)
+             if (!(r->unusableMask&(1u<<i)) && info->currentPp[i]>=3
+                 && info->moves[i]>MOVE_NONE && info->moves[i]<MOVES_COUNT
+-                && SGM3PressureUpgrade(battler,bestTarget,info->moves[bestSlot],info->moves[i]))
+-                {bestSlot=i;break;}
++                && (SGM4Sustain(battler,bestTarget,info->moves[bestSlot],info->moves[i])
++                    || SGM3PressureUpgrade(battler,bestTarget,info->moves[bestSlot],info->moves[i])))
++                {
++                    /* No immediate normal joint finish: spend physical pressure
++                     * on the special wall while spread hits its vulnerable ally. */
++                    if (!gBattleTurnCounter && SGTacticalTrait(bestTarget^2,ABILITY_ICE_SCALES)
++                        && !SGTacticalTrait(bestTarget,ABILITY_ICE_SCALES)) {
++                        enum Type ht[3],at[3],ft[3];
++                        GetBattlerTypes(battler,FALSE,ht);
++                        GetBattlerTypes(battler^2,FALSE,at);
++                        GetBattlerTypes(bestTarget,FALSE,ft);
++                        u32 spread=0,peak=SGTacticalDamageRange(battler,bestTarget,info->moves[i],ht,ft).high;
++                        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(battler^2,j)) {
++                            enum Move m=gBattleMons[battler^2].moves[j];
++                            spread=max(spread,SGTacticalDamageRange(battler^2,bestTarget,m,at,ft).high);
++                        }
++                        if (spread && peak+spread+4<gBattleMons[bestTarget].hp) bestTarget^=2;
++                    }
++                    bestSlot=i;break;
++                }
+ #endif
+ #if SG_RECONSTRUCTION_DOUBLE_NOTICE_ENABLED && SG_RECONSTRUCTION_TRAINER_DOUBLE_ENABLED
+     SGDoubleNoticeRecord(battler, r, info->moves[bestSlot], bestTarget);
+@@ -34555,6 +34617,10 @@
+     u32 live=SGDoubleLiveMask();
+     bool32 lastFoe=live==7 || live==13;
+     bool32 opening=rescue && !gBattleTurnCounter;
++    bool32 afterDrain=rescue && gBattleTurnCounter && live==15
++        && SG331PlainSpread(a,gLastMoves[a]) && gLastMoves[h]>MOVE_NONE && gLastMoves[h]<MOVES_COUNT
++        && GetMoveEffect(gLastMoves[h])==EFFECT_ABSORB
++        && SGTacticalTrait(1,ABILITY_ICE_SCALES) && SGTacticalTrait(3,ABILITY_ICE_SCALES);
+     bool32 spread=!lastFoe && SG331PlainSpread(a,gLastMoves[a]);
+     if (opening) {
+         /* Infer only the partner's sole eligible action. A future partner
+@@ -34597,7 +34663,7 @@
+         support=m;
+     }
+     if (!support || (iceCover && IsHealingMove(support)) || (!opening && (gLastResultingMoves[a]!=support || gLastMoves[a]!=support
+-        || !SG342Plain(h,gLastMoves[h],FALSE,FALSE,TRUE)
++        || (!afterDrain && !SG342Plain(h,gLastMoves[h],FALSE,FALSE,TRUE))
+         || gLastResultingMoves[h]!=gLastMoves[h]))) return PARTY_SIZE;
+     u32 cost=0,low[4]={0},power[4]={0},extraCost=0,actorPressure=0;
+     u32 criticalCost[4]={0}, removed=0;
+@@ -34660,7 +34726,7 @@
+         if (opening && spread && (SGTacticalTrait(1,ABILITY_ICE_SCALES)
+             || SGTacticalTrait(3,ABILITY_ICE_SCALES))) return PARTY_SIZE;
+         if (finish || (opening ? 2*actorPressure : actorPressure)<gBattleMons[h].hp
+-            || 2*cost>=gBattleMons[a].hp
++            || (afterDrain ? cost+extraCost : 2*cost)>=gBattleMons[a].hp
+             || (ar->phase==SG_RECEIPT_MANUAL && prior.move!=support)) return PARTY_SIZE;
+     } else if (spread ? (finish || actorPressure<gBattleMons[h].hp || cost+extraCost>=gBattleMons[a].hp || ar->phase==SG_RECEIPT_MANUAL)
+                : (!danger || (!lastFoe && !finish) || (lastFoe && finish) || (!iceCover && 2*cost>=gBattleMons[a].hp))) return PARTY_SIZE;
+@@ -34701,7 +34767,7 @@
+             if (rescue) {
+                 /* Keep meaningful progress against either target, even
+                  * if both foes survive the forecast horizon. */
+-                if (damageFloor+low[f]<gBattleMons[f].hp/((opening && spread)?8:5)) return PARTY_SIZE;
++                if (damageFloor+low[f]<gBattleMons[f].hp/(((opening || afterDrain) && spread)?8:5)) return PARTY_SIZE;
+                 continue;
+             }
+             if (iceCover) {
