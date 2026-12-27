@@ -1,0 +1,78 @@
+--- a/battle_util.c
++++ b/battle_util.c
+@@ -17660,7 +17660,20 @@
+     if (loneAlly && (!(gAbsentBattlerFlags&absentAlly) || gBattleMons[a].hp)) return FALSE;
+     bool32 cleanup=(live|(u8)absentAlly)!=15;
+     bool32 specialCleanup=cleanup && midIce && !physical && !contact;
+-    if (specialCleanup && gBattleMons[h].maxHP-gBattleMons[h].hp<gBattleMons[h].maxHP/(loneAlly?16:4)) return FALSE;
++    /* If the slower teammate may fall in two ordinary hits, preserve
++     * return damage while both attackers can still participate. All
++     * critical survival, legal partner and healing checks remain below. */
++    bool32 urgent=FALSE;
++    if (specialCleanup && !loneAlly && (target==1 || target==3) && IsBattlerAlive(target)
++        && SGTacticalEffectiveSpeed(a)<SGTacticalEffectiveSpeed(target)
++        && gLastResultingMoves[a]!=MOVE_NONE && gLastResultingMoves[a]<MOVES_COUNT
++        && GetMoveTarget(gLastResultingMoves[a])==TARGET_SELECTED) {
++        enum Type at[3],et[3];GetBattlerTypes(a,FALSE,at);GetBattlerTypes(target,FALSE,et);
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(target,j)
++            && 2*SGTacticalDamageRange(target,a,gBattleMons[target].moves[j],et,at).high>=gBattleMons[a].hp)
++            urgent=TRUE;
++    }
++    if (specialCleanup && gBattleMons[h].maxHP-gBattleMons[h].hp<gBattleMons[h].maxHP/((loneAlly || urgent)?16:4)) return FALSE;
+     if (cleanup) {
+         if ((!specialCleanup && (!physical || !contact || midIce)) || (target!=1 && target!=3)
+             || (live|absentAlly)!=(5u|(1u<<target)) || gAbsentBattlerFlags!=(absentAlly|(1u<<(target^2)))
+@@ -17711,7 +17724,7 @@
+     /* Previously executed ordinary pair, naturally damaged actor and both
+      * live Ice Scales foes. Earlier actions are NOT ignored: all potential
+      * full critical hits must be survived before any recovery is credited. */
+-    if ((midIce || contact) && (!gBattleTurnCounter || (!(loneAlly && gLastResultingMoves[h]==m) && !SG342Plain(h,gLastResultingMoves[h],FALSE,contact,physical))
++    if ((midIce || contact) && (!gBattleTurnCounter || (!((loneAlly || urgent) && gLastResultingMoves[h]==m) && !SG342Plain(h,gLastResultingMoves[h],FALSE,contact,physical))
+         || gLastMoves[h]!=gLastResultingMoves[h] || (!loneAlly && (!SG326Plain(a,gLastResultingMoves[a],TRUE)
+                          || gLastMoves[a]!=gLastResultingMoves[a]))
+         || (midIce && !specialCleanup && (!SGTacticalTrait(1,ABILITY_ICE_SCALES) || !SGTacticalTrait(3,ABILITY_ICE_SCALES))))) return FALSE;
+@@ -17831,9 +17844,24 @@
+         || !SG253Legal(h,m) || IsHealBlockPreventingMove(h,m)
+         || !SG342Plain(h,old,FALSE,TRUE,FALSE) || GetMoveType(old)!=GetMoveType(m)
+         || GetMovePower(old)>=GetMovePower(m) || GetMoveCriticalHitStage(old)
+-        || !SGTacticalTrait(1,ABILITY_ICE_SCALES) || !SGTacticalTrait(3,ABILITY_ICE_SCALES)
++        || !SGTacticalTrait(f^2,ABILITY_ICE_SCALES)
+         || !SG331ScopeMode(h,MoveMakesContact(m)?9:8) || !SG331EnemyScope()) return FALSE;
+-    if (MoveMakesContact(m)) {
++    bool32 exposed=!SGTacticalTrait(f,ABILITY_ICE_SCALES);
++    if (exposed) {
++        /* Use the quicker drain against an exposed target. Only spend
++         * the follow-up recovery when the partner has avoided damage. */
++        if (MoveMakesContact(m) || GetMoveType(m)!=TYPE_GRASS || GetMoveAbsorbPercentage(m)!=50
++            || !SG274BeforeFoe(h,f,m) || (gBattleTurnCounter &&
++                (gBattleMons[h].hp==gBattleMons[h].maxHP || gLastResultingMoves[h]!=m
++                 || gBattleMons[h^2].hp<gBattleMons[h^2].maxHP))) return FALSE;
++        bool32 plain=FALSE;
++        for (u32 i=0;i<MAX_MON_MOVES;i++) if (SGTacticalMovePPAvailable(h^2,i)) {
++            enum Move p=gBattleMons[h^2].moves[i];
++            if (GetMoveTarget(p)!=TARGET_SELECTED || !SG326Plain(h^2,p,FALSE)) return FALSE;
++            plain=TRUE;
++        }
++        if (!plain) return FALSE;
++    } else if (MoveMakesContact(m)) {
+         if (GetMoveType(m)!=TYPE_FAIRY || GetMoveAbsorbPercentage(m)!=75
+             || !SG274BeforeFoe(h,1,m) || !SG274BeforeFoe(h,3,m)) return FALSE;
+     } else {
+@@ -17864,6 +17892,8 @@
+     }
+     enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
+     struct SGTacticalRange prev=SGTacticalDamageRange(h,f,old,ht,ft);
++    if (exposed) return prev.high && (prev.high+2<gBattleMons[f].hp
++        || (gBattleTurnCounter && SGTacticalDamageRange(h,f,m,ht,ft).low>=gBattleMons[f].hp+2));
+     /* A high roll is not a safe finish. Recover before the second hit. */
+     return prev.high && (prev.high/2+2<gBattleMons[f].hp
+         || (gBattleMons[h].hp*2<=gBattleMons[h].maxHP
+@@ -19126,7 +19156,7 @@
+                 {
+                     /* No immediate normal joint finish: spend physical pressure
+                      * on the special wall while spread hits its vulnerable ally. */
+-                    if (!gBattleTurnCounter && SGTacticalTrait(bestTarget^2,ABILITY_ICE_SCALES)
++                    if (!gBattleTurnCounter && IsBattleMovePhysical(info->moves[i]) && SGTacticalTrait(bestTarget^2,ABILITY_ICE_SCALES)
+                         && !SGTacticalTrait(bestTarget,ABILITY_ICE_SCALES)) {
+                         enum Type ht[3],at[3],ft[3];
+                         GetBattlerTypes(battler,FALSE,ht);
