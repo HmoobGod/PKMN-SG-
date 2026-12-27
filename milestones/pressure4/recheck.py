@@ -15,6 +15,8 @@ for key in sorted(json.loads((P/'results.json').read_text())):
  cfg=json.loads((d/'scenario.json').read_text())
  r=scenario.make_rom(rom,cfg)
  assert hashlib.sha256(r).hexdigest()==json.loads((d/'report.json').read_text())['rom_sha256']
+ a.ROM_SHA=json.loads((d/"report.json").read_text())["rom_sha256"]
+ assert ("ROM_SHA="+repr(a.ROM_SHA)) in old
  lines=subprocess.check_output(['zstd','-dc',d/'session.log.zst'],text=True).splitlines()
  assert json.loads(json.dumps(a.audit(lines,r)))==json.loads((d/'audit.json').read_text())
  print(key,'PASS')
