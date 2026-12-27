@@ -1,0 +1,23 @@
+--- a/battle_util.c
++++ b/battle_util.c
+@@ -17660,7 +17660,7 @@
+     if (loneAlly && (!(gAbsentBattlerFlags&absentAlly) || gBattleMons[a].hp)) return FALSE;
+     bool32 cleanup=(live|(u8)absentAlly)!=15;
+     bool32 specialCleanup=cleanup && midIce && !physical && !contact;
+-    if (specialCleanup && gBattleMons[h].maxHP-gBattleMons[h].hp<gBattleMons[h].maxHP/4) return FALSE;
++    if (specialCleanup && gBattleMons[h].maxHP-gBattleMons[h].hp<gBattleMons[h].maxHP/(loneAlly?16:4)) return FALSE;
+     if (cleanup) {
+         if ((!specialCleanup && (!physical || !contact || midIce)) || (target!=1 && target!=3)
+             || (live|absentAlly)!=(5u|(1u<<target)) || gAbsentBattlerFlags!=(absentAlly|(1u<<(target^2)))
+@@ -17850,7 +17850,10 @@
+     }
+     enum Type ht[3],ft[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(f,FALSE,ft);
+     struct SGTacticalRange prev=SGTacticalDamageRange(h,f,old,ht,ft);
+-    return prev.high && prev.high/2+2<gBattleMons[f].hp;
++    /* A high roll is not a safe finish. Recover before the second hit. */
++    return prev.high && (prev.high/2+2<gBattleMons[f].hp
++        || (gBattleMons[h].hp*2<=gBattleMons[h].maxHP
++            && prev.low/2<gBattleMons[f].hp));
+ }
+ static bool32 SGM3PressureUpgrade(enum BattlerId h,enum BattlerId f,enum Move old,enum Move m)
+ {
