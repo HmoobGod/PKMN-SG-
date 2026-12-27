@@ -1,0 +1,56 @@
+--- a/battle_util.c
++++ b/battle_util.c
+@@ -17832,10 +17832,24 @@
+         || !SG342Plain(h,old,FALSE,TRUE,FALSE) || GetMoveType(old)!=GetMoveType(m)
+         || GetMovePower(old)>=GetMovePower(m) || GetMoveCriticalHitStage(old)
+         || !SGTacticalTrait(1,ABILITY_ICE_SCALES) || !SGTacticalTrait(3,ABILITY_ICE_SCALES)
+-        || !SG331ScopeMode(h,9) || !SG331EnemyScope()) return FALSE;
+-    /* Only spend PP for fast, high-return recovery before either incoming hit. */
+-    if (!MoveMakesContact(m) || GetMoveType(m)!=TYPE_FAIRY || GetMoveAbsorbPercentage(m)!=75
+-        || !SG274BeforeFoe(h,1,m) || !SG274BeforeFoe(h,3,m)) return FALSE;
++        || !SG331ScopeMode(h,MoveMakesContact(m)?9:8) || !SG331EnemyScope()) return FALSE;
++    if (MoveMakesContact(m)) {
++        if (GetMoveType(m)!=TYPE_FAIRY || GetMoveAbsorbPercentage(m)!=75
++            || !SG274BeforeFoe(h,1,m) || !SG274BeforeFoe(h,3,m)) return FALSE;
++    } else {
++        /* Two ordinary volleys cannot finish even if the partner joins.
++         * Keep the same target. Do not count future drain as available HP. */
++        if (GetMoveType(m)!=TYPE_GRASS || GetMoveAbsorbPercentage(m)!=50) return FALSE;
++        enum Type my[3],ally[3],foe[3];
++        GetBattlerTypes(h,FALSE,my);GetBattlerTypes(h^2,FALSE,ally);GetBattlerTypes(f,FALSE,foe);
++        u32 peak=0;
++        for (u32 i=0;i<MAX_MON_MOVES;i++) if (SGTacticalMovePPAvailable(h^2,i)) {
++            enum Move p=gBattleMons[h^2].moves[i];
++            if (GetMoveTarget(p)!=TARGET_SELECTED || !SG326Plain(h^2,p,FALSE) || !IsBattleMoveSpecial(p)) return FALSE;
++            peak=max(peak,SGTacticalDamageRange(h^2,f,p,ally,foe).high);
++        }
++        if (!peak || peak+SGTacticalDamageRange(h,f,old,my,foe).high+8>=gBattleMons[f].hp) return FALSE;
++    }
+     for (u32 e=1;e<4;e+=2) {
+         for (u32 j=0;j<=ARRAY_COUNT(gBattleMons[e].innates);j++) {
+             enum Ability t=j?gBattleMons[e].innates[j-1]:gBattleMons[e].ability;
+@@ -17913,6 +17927,24 @@
+         }
+         pressure+=worst;
+     }
++    /* Keep a reliable two-hit finish. Otherwise stay on the exposed
++     * target with the plain opener when a slower spread partner can
++     * contribute twice. Reassess the follow-up after incoming damage. */
++    if (!cleanup && !gBattleTurnCounter && !CountUsablePartyMons(0)
++        && !SGTacticalTrait(f,ABILITY_ICE_SCALES) && SGTacticalTrait(f^2,ABILITY_ICE_SCALES)
++        && gBattleMons[h].hp==gBattleMons[h].maxHP && pressure>=gBattleMons[h].hp
++        && SGTacticalEffectiveSpeed(h)>max(SGTacticalEffectiveSpeed(1),SGTacticalEffectiveSpeed(3))
++        && SGTacticalEffectiveSpeed(h^2)<SGTacticalEffectiveSpeed(f^2)) {
++        enum Type et[3],at[3];
++        GetBattlerTypes(f,FALSE,et);GetBattlerTypes(h^2,FALSE,at);
++        struct SGTacticalRange drain=SGTacticalDamageRange(h,f,m,ht,et);
++        u32 upper=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(h^2,j))
++            upper=max(upper,SGTacticalDamageRange(h^2,f,gBattleMons[h^2].moves[j],at,et).high);
++        /* Preserve double drain if it can finish with a plain follow-up. */
++        u32 plain=SGTacticalDamageRange(h,f,old,ht,et).high;
++        if (drain.high+upper+4<gBattleMons[f].hp && 2*drain.high+plain+4<gBattleMons[f].hp) return FALSE;
++    }
+     return (cleanup && !CountUsablePartyMons(0) ? 3 : 2)*pressure>=gBattleMons[h].hp;
+ }
+ 
