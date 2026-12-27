@@ -1,0 +1,88 @@
+--- a/battle_util353.c
++++ b/battle_util353.c
+@@ -34486,14 +34486,17 @@
+     d=(3*d+1)/2; /* budget STAB even if unavailable */
+     return (d*(u32)SGTacticalTypeModifier(TYPE_WATER,types)+4095)/4096+4;
+ }
+-static u32 SG346Cover(enum BattlerId h)
++static u32 SG346Cover(enum BattlerId h, bool32 rescue)
+ {
+     enum BattlerId a=h^2;
+     u32 live=SGDoubleLiveMask();
+     bool32 lastFoe=live==7 || live==13;
+     bool32 spread=!lastFoe && SG331PlainSpread(a,gLastMoves[a]);
+-    bool32 iceCover=live==15 && !spread
+-        && (SGTacticalTrait(1,ABILITY_ICE_SCALES) || SGTacticalTrait(3,ABILITY_ICE_SCALES));
++    /* Reassess after two turns. No KO, healing or target prediction
++     * reduces the independent critical ceiling on entry or followup. */
++    if (rescue && (live!=15 || !gBattleTurnCounter)) return PARTY_SIZE;
++    bool32 iceCover=rescue || (live==15 && !spread
++        && (SGTacticalTrait(1,ABILITY_ICE_SCALES) || SGTacticalTrait(3,ABILITY_ICE_SCALES)));
+     if (!gBattleTurnCounter || (lastFoe ? gAbsentBattlerFlags!=(15^live) : (live!=15 || gAbsentBattlerFlags))
+         || (!spread && gBattleMons[h].hp>=gBattleMons[h].maxHP) || CountUsablePartyMons(0)!=1
+         || gChosenActionByBattler[a]==B_ACTION_SWITCH) return PARTY_SIZE;
+@@ -34514,7 +34517,7 @@
+                 && !(spread && b==a && SG331Quiet(b,h,gBattleMons[b].innates[i])) && !(lastFoe && (b&1) && gBattleMons[b].innates[i]==ABILITY_ICE_SCALES)) return PARTY_SIZE;
+     }
+     enum Type ht[3],at[3];GetBattlerTypes(h,FALSE,ht);GetBattlerTypes(a,FALSE,at);
+-    if (SGTacticalTypeModifier(TYPE_WATER,ht)<(lastFoe?4096:4097) || (!spread && SGTacticalTypeModifier(TYPE_WATER,at)>2048)) return PARTY_SIZE;
++    if (SGTacticalTypeModifier(TYPE_WATER,ht)<((lastFoe || rescue)?4096:4097) || (!spread && SGTacticalTypeModifier(TYPE_WATER,at)>2048)) return PARTY_SIZE;
+     enum Move support=MOVE_NONE;
+     for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalMovePPAvailable(a,j)) {
+         enum Move m=gBattleMons[a].moves[j];
+@@ -34537,7 +34540,7 @@
+             high=SGTacticalDamageRange(a,f,support,at,ft).high;
+         }
+         if ((!spread && !SG273AttackRange(a,f,support,&low[f],&high)) || SG132AdditionalBlock(f,support)
+-            || (!lastFoe && !SG274BeforeFoe(a,f,support)) || low[f]<=2) return PARTY_SIZE;
++            || (!rescue && !lastFoe && !SG274BeforeFoe(a,f,support)) || low[f]<=2) return PARTY_SIZE;
+         low[f]-=2;
+         if ((iceCover || lastFoe) && SGTacticalTrait(f,ABILITY_ICE_SCALES)) {low[f]/=2; high=(high+1)/2+2;}
+         for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(f,j)) {
+@@ -34576,7 +34579,11 @@
+             finish=TRUE;
+         } else if (peak+high+4>=gBattleMons[f].hp) return PARTY_SIZE;
+     }
+-    if (spread ? (finish || actorPressure<gBattleMons[h].hp || cost+extraCost>=gBattleMons[a].hp || ar->phase==SG_RECEIPT_MANUAL)
++    if (rescue) {
++        if (finish || actorPressure<gBattleMons[h].hp
++            || 2*cost>=gBattleMons[a].hp
++            || (ar->phase==SG_RECEIPT_MANUAL && prior.move!=support)) return PARTY_SIZE;
++    } else if (spread ? (finish || actorPressure<gBattleMons[h].hp || cost+extraCost>=gBattleMons[a].hp || ar->phase==SG_RECEIPT_MANUAL)
+                : (!danger || (!lastFoe && !finish) || (lastFoe && finish) || (!iceCover && 2*cost>=gBattleMons[a].hp))) return PARTY_SIZE;
+     for (u32 i=0;i<PARTY_SIZE;i++) {
+         if (i==gBattlerPartyIndexes[0] || i==gBattlerPartyIndexes[2]) continue;
+@@ -34612,6 +34619,12 @@
+              * charging two critical hits against each continuing ally. */
+             if (damage<=2) return PARTY_SIZE;
+             u32 damageFloor=damage-2;
++            if (rescue) {
++                /* Keep meaningful progress against either target, even
++                 * if both foes survive the forecast horizon. */
++                if (damageFloor+low[f]<gBattleMons[f].hp/5) return PARTY_SIZE;
++                continue;
++            }
+             if (iceCover) {
+                 /* The continuing ally must have already chosen the certain
+                  * knockout. It acts before either opponent at equal priority. */
+@@ -34658,6 +34671,10 @@
+                     || finishFloor+damageFloor+low[f]<gBattleMons[f].hp) return PARTY_SIZE;
+             }
+         }
++        if (rescue) {
++            if (2*spent<hp && spent<actorPressure) return i;
++            continue;
++        }
+         if (iceCover || (spread ? spent+extraSpent : 2*spent)<hp) return i;
+     }
+     return PARTY_SIZE;
+@@ -34806,7 +34823,8 @@
+     slot=SG323OpeningReserve(b);if (slot<PARTY_SIZE) return slot;
+     slot=SG324GhostReserve(b);if (slot<PARTY_SIZE) return slot;
+     slot=SG325DarkReserve(b);if (slot<PARTY_SIZE) return slot;
+-    slot=SG346Cover(b);return slot<PARTY_SIZE?slot:SG352FastCover(b);
++    slot=SG346Cover(b,FALSE);if (slot<PARTY_SIZE) return slot;
++    slot=SG352FastCover(b);return slot<PARTY_SIZE?slot:SG346Cover(b,TRUE);
+ }
+ 
+ /* Native GetBattlerTrait applies Gas suppression to the primary slot,
