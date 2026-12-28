@@ -1,0 +1,9 @@
+# Milestone 8 native acceptance
+
+Source 6684148bf3add1e599dbd8d3f41e227dc61d7e33, branch milestone-8-threat-window. Parent M7 accepted checkpoint 8124416676. Candidate source SHA256 f9b0ed28c228a3261e95a1d9affce48d309a5caf75815065ca9aa59c757f3274.
+
+All 117 equivalent seeded native cases completed: 74/79 frozen, 93/99 main, 105/117 including 18 extra controls. Zero losses, 116 unchanged final HP results. Walrein/Sealeo seed 200 retained victory and improved pre-XP HP Chikorita 165→196 and Gible 16→37; final HP 166/17→197/38. Seed 199 identical, seed 198 still HOLD. No newly certified victory or prevented faint. All 99 main case audits and all 18 extra control comparisons passed; manual override PASS, mutation tests passed, separate production link passed and was not played/promoted. ROM 97.25%, EWRAM 97.52%.
+
+Three parallel alternatives were not promoted: alternate pivot had no gain, paired-wall drain did not prevent faint, exposed-target focus removed both opponents in three Spheal seeds yet Litten fainted and the native neutral-only run stopped at text without outcome receipt. Extended 12000-frame trials did not change that. See experiments8. The launch shell was edited during execution, so it finished the native screen and extra tests but exited before the final verifier wait; the completed results were retained, audit resumed from 97 pinned cases, and the remaining native verification and host mutation checks completed separately with exit 0. No rerun of accepted battles or modification of their evidence. Main ROM and save untouched.
+
+Drive archive: https://drive.google.com/file/d/1L9mPfXbdhNYPmG5SjDgcom56oX14RDL7/view SHA256 294fbe7285c36502deb07119be943e5cc40f65844c4e712d815f7c0c7403cb53. Exact remote readback, 1738-file manifest, rollup, gate, proof, extra controls and manual verifier passed on re-extraction.
