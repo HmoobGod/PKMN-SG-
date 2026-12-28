@@ -1,0 +1,25 @@
+--- a/battle_util.c
++++ b/battle_util.c
+@@ -17823,6 +17823,22 @@
+     /* Immediate survival is mandatory. Preserve scarce PP unless two
+      * rounds at the independent critical ceiling threaten the ally. */
+     if (pressure && 2*peak[a]<gBattleMons[a].hp) return FALSE;
++    /* After the other foe falls, threatening the slower teammate makes
++     * independent damage more important. Never budget partner action or
++     * recovered HP. The previously checked critical ceiling must still
++     * leave the acting battler alive. Restrict to a meaningful reserve of
++     * ally HP which survives ordinary damage, and the late pressure window
++     * where saving a turn can prevent the next otherwise dangerous hit. */
++    if (urgent && specialCleanup && !loneAlly && peak[a]>=gBattleMons[a].hp
++        && 2*gBattleMons[a].hp<=gBattleMons[a].maxHP
++        && SG342Plain(h,gLastResultingMoves[h],FALSE,FALSE,FALSE)) {
++        enum Type et[3];GetBattlerTypes(target,FALSE,et);
++        u32 normal=0;
++        for (u32 j=0;j<MAX_MON_MOVES;j++) if (SGTacticalEnemyMoveAvailable(target,j))
++            normal=max(normal,SGTacticalDamageRange(target,a,gBattleMons[target].moves[j],et,at).high);
++        if (normal && normal<gBattleMons[a].hp && 2*normal>=gBattleMons[a].hp)
++            return peak[h]<gBattleMons[h].hp;
++    }
+     return peak[h]<gBattleMons[h].hp && (loneAlly || peak[a]<gBattleMons[a].hp);
+ }
+ 
